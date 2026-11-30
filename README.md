@@ -36,16 +36,19 @@ they are counted under "what the interface is made of" and left to a person.
 [isothers.com](https://isothers.com), production, 2026-11-30, Chrome 159 on Windows. Lighthouse (mobile) on the
 same page: Accessibility 100, Best Practices 100, SEO 100.
 
-| | production | the polish branch |
+| | production before | production after |
 | --- | --- | --- |
 | phone: footer links drawn over the copyright | 2 crossings, 41 and 15.9 px wide | fixed |
 | voice row jumps when you pick a voice | desktop 13.4 px, phone 8 px | fixed |
-| language row jumps when you pick a language | desktop up to 38.1 px, phone up to 21.3 px | phone fixed; desktop still 22.3 px on German |
+| language row jumps when you pick a language | desktop up to 38.1 px, phone up to 21.3 px | fixed |
 | dark-mode phone: black bar over a white page | `#0a0a0a` over `#ffffff` | fixed |
-| total (Russian, 4 screens) | 10 | 1 |
+| total, Russian, 4 screens (Chrome) | 10 | 0 |
+| total, Russian, phone (WebKit, as an iPhone) | 7 | 0 |
 
-The one left was news to the branch's own author: its reserve of four lines for the phrase is one line short
-in German. A DevTools measurement in a second browser confirmed it (172.3 → 150 px).
+The first fix left one jump that was news to its own author: on a desktop, German moved the stage 22.3 px.
+Measured over all 40 voice and language pairs, German needed a fifth line for the phrase, and its button
+labels wrapped beside the sphere. That fix shipped with an end-to-end test that picks every pair at six
+widths, and the site's CI now runs vproof in Chrome and in WebKit on every push.
 
 ## Use
 
