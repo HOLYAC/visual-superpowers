@@ -1,0 +1,4 @@
+node_modules/
+vproof-runs/
+test/out/
+demo/
