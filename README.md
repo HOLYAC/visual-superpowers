@@ -65,8 +65,25 @@ the script and downloads the browser build if Playwright has none; a project tha
 axe-core is used as it is.
 
 Options: `--viewports phone,tablet,laptop,desktop`, `--schemes light,dark`, `--locale ru-RU`, `--browser webkit`
-(the engine of every iPhone browser), `--no-act` (press nothing), `--fail` (exit 1 on defects, for CI). Each run
-writes `run.json`, `shots/` and `report.html`.
+(the engine of every iPhone browser), `--no-act` (press nothing), `--max-acts 40` and `--per-row 8` (limits per
+screen), `--source-sha <commit>`, `--fail` (exit 1 on defects), `--strict` (exit 3 when the limits left
+exercisable controls unpressed). Each run writes `run.json`, `shots/`, `report.html` and `receipt.json`.
+
+**Coverage is part of the result.** Every control on every screen is counted as found, exercisable (one vproof
+can use and put back: a pick, a toggle, a disclosure, a select), exercised, or skipped with its reason. A clean
+screen with controls left unpressed says so; nothing untested is reported as fine.
+
+**The receipt binds the result to what produced it**: the tool's own bytes, browser and library versions, the
+options, the URL as asked and as served, the source commit, the times, and the sha256 of every evidence file.
+`vproof verify <runDir>` recomputes them, so a screenshot from another run cannot pass for this one. In GitHub
+Actions the result also lands in the job summary.
+
+```yaml
+- run: node vproof/skills/visual-proof/scripts/vproof.mjs http://127.0.0.1:3000/ --source-sha "$GITHUB_SHA" --out vproof --fail --strict
+- uses: actions/upload-artifact@v7
+  if: always()
+  with: { name: vproof, path: vproof/ }
+```
 
 **Claude Code**:
 
@@ -83,11 +100,15 @@ name and a description): copy `skills/visual-proof` into their skills folder.
 
 ## How we know it works
 
-`node test/run.mjs` serves 17 pages: one planted defect each, a clean twin for each, and a page that is uneven
-by taste only. A planted defect must be found exactly where it lives (class, viewport, scheme) with nothing
-else reported, and every clean page must come back empty. Removing the occlusion rule makes the clean overlay
-page fail, which is how we know that half of the test is not idle. All 17 pass in Chromium and in WebKit
-(`VPROOF_BROWSER=webkit node test/run.mjs`).
+`node test/run.mjs` serves 23 pages: one planted defect each, a clean twin for each, a page that is uneven by
+taste only, and a page with eleven different controls whose coverage is checked to the control (with a press
+budget of two and a per-row cap of one as well). A planted defect must be found exactly where it lives (class,
+viewport, scheme) with nothing else reported, and every clean page must come back empty. All 23 pass in
+Chromium and in WebKit (`VPROOF_BROWSER=webkit node test/run.mjs`).
+
+Each rule is held to a mutant that must fail its page: ignoring occlusion fails the clean overlay, pressing
+only the first colour scheme misses the jump that exists only in dark, reporting the browser bar on a desktop
+fails the theme page, and counting unreached controls as exercised fails the budget page.
 
 ## Not in it
 

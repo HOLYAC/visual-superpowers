@@ -32,7 +32,7 @@ sites change copy, and with it line breaks, by browser language. `--fail` exits 
 | --- | --- | --- |
 | `overlap` | two runs of text drawn over each other, both visible | ink boxes (capitals to baseline) and the paint stack at the crossing: something positioned with an opaque background between them makes it an overlay, not a defect |
 | `jump` | the row you are picking in moves after the click | layout positions of the row before and after each press, net of inner scrolling and transforms; rows that move by themselves are left alone |
-| `theme-bar` | a phone paints its bar a colour the page is not | the active `theme-color` against the first opaque background under the top edge, in light and in dark |
+| `theme-bar` | a phone paints its bar a colour the page is not | the active `theme-color` against the first opaque background under the top edge, in light and in dark, on phone and tablet screens (on a desktop the same disagreement is an observation, `theme-meta`) |
 | `overflow` | the page scrolls sideways, or content is cut at the edge | scroll width against the layout viewport, culprits by box |
 | `broken-image` | a picture is missing | images that finished loading with no size |
 | `console` | the page throws | page errors and `console.error` during the visit |
@@ -41,6 +41,30 @@ sites change copy, and with it line breaks, by browser language. `--fail` exits 
 
 Two of these are invisible to the usual tools: Lighthouse leaves shifts within 500 ms of a click out of
 Cumulative Layout Shift by definition (`hadRecentInput`), and no audit compares `theme-color` with the page.
+
+## Coverage: what was pressed, and what was not
+
+On every screen (viewport × scheme) vproof counts each control as **found**, **exercisable** (one it can use
+without leaving a trace: pick one of several, flip a toggle and back, open a disclosure and close it, choose
+each option of a select and restore it), **exercised**, or **skipped**, and gives each skip its reason (a link
+to another page, submits a form, text entry needs data, disabled, a name like "delete", moves by itself, could
+not be pressed, the press budget or the per-row cap). Both colour schemes are pressed through.
+
+A control that was not exercised has not been checked for jumps. Say so when you report: "no defects; 17 of 18
+exercisable controls exercised, one chip could not be pressed" is a result, "no defects" alone is not.
+`--max-acts` (default 40 per screen) and `--per-row` (default 8) set the limits; `--strict` exits 3 when they
+left exercisable controls unpressed.
+
+## Receipt
+
+Each run writes `receipt.json`: the tool's bytes (sha256 of its three files), browser, Playwright and axe-core
+versions, the options, the URL as asked and as served (status, etag), the source commit when you pass
+`--source-sha`, the times, the coverage, the defects, and the sha256 of every evidence file.
+`node <this skill>/scripts/vproof.mjs verify <runDir>` recomputes the hashes: quote a run only when it verifies,
+and only for the commit it names.
+
+Exit codes: 0 nothing found, 1 defects (with `--fail`), 2 the tool could not run, 3 coverage incomplete
+(with `--strict`). In GitHub Actions the result is also written to the job summary.
 
 ## Rules
 
@@ -54,10 +78,11 @@ Cumulative Layout Shift by definition (`hadRecentInput`), and no audit compares 
 - **Borderline numbers depend on the platform.** Headless Chromium on Linux hints fonts and draws text about 3%
   wider than Chrome on Windows, macOS or a phone; vproof turns hinting off there, and what remains is about a
   pixel. A 23 px target on one machine can be 24 px on another: say which machine measured it.
-- **Pressing things.** vproof presses only controls that pick one thing out of several (tabs, radios, toggle
-  buttons, options), never links, submits, or anything named like buy, pay, delete, subscribe or sign out, and
-  it reloads the page before each row so one row's state cannot hide another's jump. On a live site that is
-  what a visitor does; still pass `--no-act` when in doubt.
+- **Pressing things.** vproof presses only controls it can put back: picks (tabs, radios, toggle buttons,
+  options), toggles and disclosures (pressed again to undo), selects (restored to their value). Never links,
+  submits, text fields, or anything named like buy, pay, delete, subscribe or sign out. It reloads the page
+  before each row so one row's state cannot hide another's jump, and reloads again when a control will not go
+  back. On a live site that is what a visitor does; still pass `--no-act` when in doubt.
 - **Look at the screens.** The classes above are what a machine can prove. A clipped icon, a wrong image, an
   unreadable chart are not in them: read `shots/*.png` yourself before you say done.
 

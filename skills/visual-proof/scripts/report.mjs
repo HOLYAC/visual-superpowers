@@ -108,6 +108,33 @@ function screens(run, opts) {
     .join("")}</div>`;
 }
 
+// What was actually exercised on each screen, and why the rest was not: a clean screen with half its
+// controls skipped must read as exactly that.
+function coverage(run) {
+  const states = run.states.filter((s) => s.coverage);
+  if (!states.length) return "";
+  const rows = states
+    .map((s) => {
+      const c = s.coverage;
+      return `<tr><td>${esc(`${s.viewport} · ${s.scheme}`)}</td><td class="num">${c.discovered}</td><td class="num">${c.eligible}</td><td class="num">${c.tested}</td><td class="num">${c.skipped}</td></tr>`;
+    })
+    .join("");
+  const reasons = {};
+  for (const s of states) for (const [k, v] of Object.entries(s.coverage.reasons)) reasons[k] = (reasons[k] || 0) + v;
+  const reasonRows = Object.entries(reasons)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${v}</td></tr>`)
+    .join("");
+  const list = (s) =>
+    s.coverage.controls
+      .map((c) => `<tr><td>${esc(c.name || "(no name)")}</td><td>${esc(c.role)}</td><td>${esc(c.kind || "")}</td><td>${esc(c.status)}</td><td>${esc(c.reason || "")}</td></tr>`)
+      .join("");
+  return `<p class="meta">Found: every visible control. Exercisable: one vproof can use without leaving a trace (pick one of several, flip a toggle and back, open a disclosure and close it, choose each option of a select). A control that was not exercised has not been checked for jumps; it is not reported as fine.</p>
+<table><tr><th>screen</th><th>found</th><th>exercisable</th><th>exercised</th><th>skipped</th></tr>${rows}</table>
+${reasonRows ? `<h3 style="margin-top:14px">Why controls were skipped (all screens)</h3><table>${reasonRows}</table>` : ""}
+${states.map((s) => `<details><summary class="meta">${esc(`${s.viewport} · ${s.scheme}`)}: every control</summary><table><tr><th>name</th><th>role</th><th>kind</th><th>status</th><th>reason</th></tr>${list(s)}</table></details>`).join("")}`;
+}
+
 function inventory(run) {
   const state = run.states.find((s) => s.viewport === "desktop" && s.scheme === "light") || run.states[0];
   if (!state) return "";
@@ -134,9 +161,15 @@ export function renderReport(run, opts) {
   const { outDir, runDir, before, beforeDir, diff } = opts;
   const counts = {};
   for (const d of run.defects) counts[d.class] = (counts[d.class] || 0) + 1;
-  const strip = Object.keys(counts).length
-    ? Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="chip bad">${esc(k)} <b>${v}</b></span>`).join("")
-    : `<span class="chip good">no defects found</span>`;
+  const covered = run.states.filter((s) => s.coverage);
+  const exercised = covered.reduce((n, s) => n + s.coverage.tested, 0);
+  const exercisable = covered.reduce((n, s) => n + s.coverage.eligible, 0);
+  const found = covered.reduce((n, s) => n + s.coverage.discovered, 0);
+  const strip =
+    (Object.keys(counts).length
+      ? Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="chip bad">${esc(k)} <b>${v}</b></span>`).join("")
+      : `<span class="chip good">no defects found</span>`) +
+    (covered.length ? `<span class="chip">exercised <b>${exercised}</b> of ${exercisable} exercisable (${found} controls found, all screens)</span>` : "");
   const compareStrip = diff
     ? `<div class="strip"><span class="chip good">fixed <b>${diff.fixed.length}</b></span><span class="chip ${diff.remaining.length ? "bad" : ""}">still there <b>${diff.remaining.length}</b></span><span class="chip ${diff.introduced.length ? "bad" : ""}">new <b>${diff.introduced.length}</b></span></div>`
     : "";
@@ -161,6 +194,8 @@ ${before ? `<div class="meta">compared with ${esc(before.url)} · ${esc(before.s
 <h2>Defects</h2>
 <p class="meta">Each one is something a visitor runs into, with the number that shows it and what measured it. Nothing here is a style preference.</p>
 <div class="cards">${defects.length ? defects.join("") : `<p class="empty">None of the measured defect classes occurs on these screens.</p>`}</div>
+<h2>Coverage</h2>
+${coverage(run)}
 <h2>Screens</h2>
 ${screens(run, opts)}
 <h2>What the interface is made of</h2>

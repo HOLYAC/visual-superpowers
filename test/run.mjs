@@ -2,11 +2,16 @@
 //
 // A planted defect must be found exactly where it lives (class, viewport, scheme) and nothing else may be
 // reported; a clean twin must come back with no defects at all. That second half is the point: a checker
-// that fires on everything finds every planted defect too. The last page is uneven by taste only (gaps of
-// 97, 94 and 103 px, a one-off 13.5 px size) and must also come back clean, because taste is not a defect.
+// that fires on everything finds every planted defect too. One page is uneven by taste only (gaps of 97, 94
+// and 103 px, a one-off 13.5 px size) and must also come back clean, because taste is not a defect.
+//
+// Coverage is checked to the control: a page with eleven different controls must report exactly which five
+// can be exercised, that all five were, and why each of the other six was left alone; the same page with a
+// press budget of two, or a per-row cap of one, must say what the limit left unpressed.
 //
 //   node test/run.mjs            all pages
 //   node test/run.mjs jump       only pages whose name contains "jump"
+//   VPROOF_BROWSER=webkit node test/run.mjs
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -25,6 +30,7 @@ const page = (title, body, { head = "", css = "" } = {}) => `<!doctype html>
 
 const PNG_1PX = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 const ALL = ["phone/light", "phone/dark", "desktop/light", "desktop/dark"];
+const DARK = ["phone/dark", "desktop/dark"];
 const at = (cls, states) => states.map((s) => `${cls}@${s}`);
 
 const TABS = (css) =>
@@ -43,6 +49,52 @@ for (const tab of document.querySelectorAll('[role="tab"]')) tab.addEventListene
 </script>`,
     { css: `.col{height:420px;display:flex;flex-direction:column;justify-content:center;gap:12px}.tabs{display:flex;gap:8px}.tabs button{min-height:36px;padding:0 12px;font:inherit}${css}` },
   );
+
+// A disclosure in a column centred in a fixed height: opening it adds four lines under the button, and the
+// centring lifts the button by half of them.
+const DISCLOSURE = (css) =>
+  page(
+    "disclosure",
+    `<main class="col"><h1>Voice</h1><p><button type="button" aria-expanded="false" id="d">Details</button></p>
+<div id="panel" hidden>First line<br>second line<br>third line<br>fourth line</div></main>
+<script>
+const d = document.getElementById("d");
+d.addEventListener("click", () => { const open = d.getAttribute("aria-expanded") !== "true"; d.setAttribute("aria-expanded", String(open)); document.getElementById("panel").hidden = !open; });
+</script>`,
+    { css: `.col{height:420px;display:flex;flex-direction:column;justify-content:center;gap:12px}.col button{min-height:32px;padding:0 12px;font:inherit}${css}` },
+  );
+
+// Eleven controls: five vproof can exercise without leaving a trace, six it must leave alone, each for its
+// own reason.
+const CONTROLS = page(
+  "coverage",
+  `<main><h1>Settings</h1>
+<div role="tablist" aria-label="Views"><button role="tab" aria-selected="true">Day</button><button role="tab" aria-selected="false">Week</button><button role="tab" aria-selected="false" disabled>Year</button></div>
+<p><label><input type="checkbox"> Subtitles</label></p>
+<p><button type="button" aria-expanded="false" id="more-button">More options</button></p>
+<div id="more" hidden>Extra settings appear here.</div>
+<p><label for="speed">Speed</label> <select id="speed"><option>Slow</option><option selected>Normal</option><option>Fast</option></select></p>
+<p><a href="/elsewhere">Pricing</a></p>
+<form onsubmit="return false"><input type="text" aria-label="Phrase"> <button type="submit">Send</button></form>
+<p><button type="button">Copy link</button> <button type="button" aria-pressed="false">Delete draft</button></p>
+</main>
+<script>
+for (const tab of document.querySelectorAll('[role="tab"]')) tab.addEventListener("click", () => {
+  for (const t of document.querySelectorAll('[role="tab"]')) t.setAttribute("aria-selected", String(t === tab));
+});
+const more = document.getElementById("more-button");
+more.addEventListener("click", () => { const open = more.getAttribute("aria-expanded") !== "true"; more.setAttribute("aria-expanded", String(open)); document.getElementById("more").hidden = !open; });
+</script>`,
+  { css: "main button,main select,main input[type=text]{min-height:28px;min-width:28px;font:inherit}main input[type=checkbox]{width:24px;height:24px;margin:0 6px 0 0;vertical-align:middle}main a{display:inline-block;min-height:24px;line-height:24px}" },
+);
+const LEFT_ALONE = {
+  disabled: 1,
+  "its name suggests a lasting effect (buy, delete, sign out…)": 1,
+  "a link to another page": 1,
+  "text entry needs data": 1,
+  "submits a form": 1,
+  "a plain control: no selected, pressed or expanded state to read": 1,
+};
 
 const CASES = [
   {
@@ -78,17 +130,23 @@ const CASES = [
     }),
     expect: [],
   },
-  { name: "jump", html: TABS(""), expect: at("jump", ["phone/light", "desktop/light"]) },
+  { name: "jump", html: TABS(""), expect: at("jump", ALL) },
   // The same column with room reserved for the longest phrase: picking a voice changes the words only.
   { name: "jump-clean", html: TABS("#phrase{min-height:calc(3 * 1.4em);margin:0}"), expect: [] },
+  // Centred only in the dark theme: a run that presses things in the first scheme alone never sees it.
+  { name: "jump-dark", html: TABS(".col{justify-content:flex-start}@media (prefers-color-scheme: dark){.col{justify-content:center}}"), expect: at("jump", DARK) },
+  { name: "disclosure-jump", html: DISCLOSURE(""), expect: at("jump", ALL) },
+  { name: "disclosure-clean", html: DISCLOSURE(".col{justify-content:flex-start}"), expect: [] },
   {
     name: "theme-bar",
     html: page("theme-bar", `<main><h1>Light page</h1></main>`, {
       head: '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)">',
     }),
-    expect: at("theme-bar", ["phone/dark", "desktop/dark"]),
+    // A phone paints its bar with it: a defect. A desktop mostly does not: the same disagreement is metadata.
+    expect: at("theme-bar", ["phone/dark"]),
+    observe: { "theme-meta": ["desktop/dark"] },
   },
-  { name: "theme-bar-clean", html: page("theme-bar-clean", `<main><h1>Light page</h1></main>`, { head: '<meta name="theme-color" content="#ffffff">' }), expect: [] },
+  { name: "theme-bar-clean", html: page("theme-bar-clean", `<main><h1>Light page</h1></main>`, { head: '<meta name="theme-color" content="#ffffff">' }), expect: [], observe: { "theme-meta": [] } },
   {
     name: "target",
     html: page("target", `<main><h1>Player</h1><div class="row"><button aria-label="Play"></button><button aria-label="Stop"></button></div></main>`, {
@@ -117,6 +175,21 @@ const CASES = [
     }),
     expect: [],
   },
+  { name: "coverage", html: CONTROLS, expect: [], coverage: { discovered: 11, eligible: 5, tested: 5, skipped: 6, notReached: 0, reasons: LEFT_ALONE } },
+  {
+    name: "coverage-budget",
+    html: CONTROLS,
+    opts: { maxActs: 2 },
+    expect: [],
+    coverage: { discovered: 11, eligible: 5, tested: 2, skipped: 9, notReached: 3, reasons: { ...LEFT_ALONE, "the press budget ran out (--max-acts 2)": 3 } },
+  },
+  {
+    name: "coverage-cap",
+    html: CONTROLS,
+    opts: { perRow: 1 },
+    expect: [],
+    coverage: { discovered: 11, eligible: 5, tested: 4, skipped: 7, notReached: 1, reasons: { ...LEFT_ALONE, "the per-row cap (--per-row 1)": 1 } },
+  },
 ];
 
 function serve() {
@@ -134,6 +207,8 @@ function serve() {
   return new Promise((done) => server.listen(0, "127.0.0.1", () => done(server)));
 }
 
+const sameSet = (want, got) => ({ missing: want.filter((x) => !got.includes(x)), extra: got.filter((x) => !want.includes(x)) });
+
 async function main() {
   const only = process.argv[2] || "";
   const server = await serve();
@@ -149,19 +224,39 @@ async function main() {
       schemes: ["light", "dark"],
       locale: "en-US",
       act: true,
-      maxActs: 24,
+      maxActs: 40,
+      perRow: 8,
       browser: process.env.VPROOF_BROWSER || "chromium",
       headed: false,
+      ...(c.opts || {}),
     });
     writeFileSync(join(out, "run.json"), JSON.stringify(run, null, 2));
+    const problems = [];
     const got = [...new Set(run.defects.map((d) => `${d.class}@${d.viewport}/${d.scheme}`))].sort();
-    const want = [...new Set(c.expect)].sort();
-    const missing = want.filter((x) => !got.includes(x));
-    const extra = got.filter((x) => !want.includes(x));
-    const ok = !missing.length && !extra.length;
+    const defects = sameSet([...new Set(c.expect)].sort(), got);
+    if (defects.missing.length) problems.push(`missing: ${defects.missing.join(", ")}`);
+    if (defects.extra.length) problems.push(`extra: ${defects.extra.join(", ")}`);
+    for (const [cls, states] of Object.entries(c.observe || {})) {
+      const seen = [...new Set(run.observations.filter((o) => o.class === cls).map((o) => `${o.viewport}/${o.scheme}`))].sort();
+      const o = sameSet([...states].sort(), seen);
+      if (o.missing.length || o.extra.length) problems.push(`${cls} observed at [${seen.join(", ")}], expected [${states.join(", ")}]`);
+    }
+    if (c.coverage) {
+      for (const s of run.states) {
+        const cov = s.coverage;
+        for (const k of ["discovered", "eligible", "tested", "skipped", "notReached"]) {
+          if (cov[k] !== c.coverage[k]) problems.push(`${s.viewport}/${s.scheme} ${k} ${cov[k]}, expected ${c.coverage[k]}`);
+        }
+        const wantReasons = c.coverage.reasons;
+        for (const [r, n] of Object.entries(wantReasons)) if ((cov.reasons[r] || 0) !== n) problems.push(`${s.viewport}/${s.scheme} “${r}” ${cov.reasons[r] || 0}, expected ${n}`);
+        for (const r of Object.keys(cov.reasons)) if (!(r in wantReasons)) problems.push(`${s.viewport}/${s.scheme} unexpected reason “${r}” ×${cov.reasons[r]}`);
+      }
+    }
+    const ok = !problems.length;
     if (!ok) failures++;
-    console.log(`${ok ? "PASS" : "FAIL"}  ${c.name.padEnd(20)} ${want.length ? `expects ${want.length}` : "expects none"}${missing.length ? `  missing: ${missing.join(", ")}` : ""}${extra.length ? `  extra: ${extra.join(", ")}` : ""}`);
-    if (extra.length) for (const d of run.defects.filter((d) => extra.includes(`${d.class}@${d.viewport}/${d.scheme}`))) console.log(`        ${d.class} ${d.viewport}/${d.scheme}: ${d.what}`);
+    console.log(`${ok ? "PASS" : "FAIL"}  ${c.name.padEnd(20)} ${c.expect.length ? `expects ${c.expect.length}` : "expects none"}${c.coverage ? " + coverage" : ""}`);
+    for (const p of problems.slice(0, 8)) console.log(`        ${p}`);
+    if (defects.extra.length) for (const d of run.defects.filter((d) => defects.extra.includes(`${d.class}@${d.viewport}/${d.scheme}`)).slice(0, 4)) console.log(`        ${d.class} ${d.viewport}/${d.scheme}: ${d.what}`);
   }
   server.close();
   console.log(failures ? `\n${failures} page(s) failed` : "\nall pages behave");

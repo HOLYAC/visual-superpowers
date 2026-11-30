@@ -97,9 +97,33 @@ async (options) => {
     'a[href],button,input:not([type="hidden"]),select,textarea,summary,[role="button"],[role="tab"],[role="link"],' +
     '[role="checkbox"],[role="radio"],[role="switch"],[role="option"],[role="menuitem"],[role="slider"],' +
     '[tabindex]:not([tabindex="-1"])';
-  // Safe to press on a live site: they pick one thing out of several and stay on the page.
-  const SAFE = '[role="tab"],[role="radio"],input[type="radio"],[role="option"],[aria-pressed]';
+  // What can be exercised on a live site without leaving a trace: pick one of several, flip a toggle and
+  // flip it back, open a disclosure and close it, choose each option of a select and restore it. Every
+  // other control gets the reason it is left alone, so a clean report never claims more than was pressed.
+  const PICK = '[role="tab"],[role="radio"],input[type="radio"],[role="option"],[aria-pressed]';
+  const TOGGLE = 'input[type="checkbox"],[role="checkbox"],[role="switch"]';
+  const DISCLOSE = "[aria-expanded],summary";
   const RISKY = /(delete|remove|buy|pay|checkout|order|subscribe|sign ?out|log ?out|удал|куп|оплат|заказ|подпис|выйти|выход)/i;
+  const kindOf = (el, name, disabled) => {
+    const href = el.tagName === "A" ? el.getAttribute("href") || "" : "";
+    if (disabled) return [null, "disabled"];
+    if (RISKY.test(name)) return [null, "its name suggests a lasting effect (buy, delete, sign out…)"];
+    if (href && !href.startsWith("#")) return [null, "a link to another page"];
+    const submits = el.matches('[type="submit"],[type="image"]') || (el.tagName === "BUTTON" && !el.getAttribute("type") && !!el.closest("form"));
+    if (submits) return [null, "submits a form"];
+    if (el.matches(PICK)) return ["pick", null];
+    if (el.matches(TOGGLE)) return ["toggle", null];
+    if (el.matches(DISCLOSE)) return ["disclose", null];
+    if (el.tagName === "SELECT") return ["choose", null];
+    if (el.matches('input[type="range"],[role="slider"]')) return [null, "a continuous value, nothing to pick"];
+    if (el.matches('input,textarea,[contenteditable="true"],[role="textbox"],[role="combobox"],[role="searchbox"]')) return [null, "text entry needs data"];
+    if (el.matches('[role="menuitem"]')) return [null, "a menu command"];
+    if (href.startsWith("#")) return [null, "an in-page link"];
+    return [null, "a plain control: no selected, pressed or expanded state to read"];
+  };
+  const stateOf = (el) =>
+    el.getAttribute("aria-expanded") ?? el.getAttribute("aria-checked") ?? el.getAttribute("aria-pressed") ??
+    (el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio") ? String(el.checked) : el.tagName === "SELECT" ? el.value : null);
   const GROUP = '[role="tablist"],[role="radiogroup"],[role="group"],[role="toolbar"],[role="listbox"],[role="menubar"],[role="menu"]';
   const nameOf = (el) =>
     (
@@ -126,11 +150,13 @@ async (options) => {
       const base = `${role}|${name}`;
       const nth = (seen.get(base) || 0) + 1;
       seen.set(base, nth);
-      const box = el.closest(GROUP) || el.parentElement;
+      const declared = el.closest(GROUP);
+      const box = declared || el.parentElement;
       if (!groups.has(box)) groups.set(box, groups.size + 1);
       if (tag) el.setAttribute("data-vproof", String(out.length));
       const idx = el.getAttribute("data-vproof");
       const disabled = el.matches(":disabled") || el.getAttribute("aria-disabled") === "true";
+      const [kind, skip] = kindOf(el, name, disabled);
       // Where the control sits in its scrollers' content: a carousel that scrolls to the picked item moves
       // the item on screen without moving anything in the layout, and that is not a jump.
       let ax = r.left, ay = r.top;
@@ -151,7 +177,12 @@ async (options) => {
         role,
         name,
         group: groups.get(box),
-        safe: el.matches(SAFE) && !disabled && !RISKY.test(name) && !(el.tagName === "A" && el.getAttribute("href") && !el.getAttribute("href").startsWith("#")),
+        // A declared group (tablist, radiogroup, toolbar…) is the row you pick in even when it wraps; a plain
+        // parent only counts the controls on the same line as this one.
+        declared: !!declared,
+        kind,
+        skip,
+        state: stateOf(el),
         x: r1(r.left), y: r1(r.top), w: r1(r.width), h: r1(r.height),
         ax: r1(ax), ay: r1(ay), lx, ly,
       });
