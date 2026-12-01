@@ -3,9 +3,10 @@
 Your agent says the page is done. This proves it, or shows what a visitor would still run into.
 
 `visual-proof` is a skill for coding agents plus the small tool behind it, `vproof`: it opens a page in a real
-browser on a phone and a desktop, light and dark, presses the controls a visitor would press, and reports only
-things a person runs into, each with the number that shows it, the oracle that measured it, and a screenshot.
-Run it before and after a change and it tells you what got fixed, what is still there and what is new.
+browser on a phone and a desktop, light and dark, the way a visitor gets it, presses the controls a visitor
+would press, and reports only things a person runs into, each with the number that shows it, the oracle that
+measured it, and a screenshot. It says what it could not check. Run it before and after a change and it tells
+you what got fixed, what is still there, what is new or grew, and what can no longer be checked.
 
 It is a companion to [obra/superpowers](https://github.com/obra/superpowers), not a fork: brainstorming,
 planning, TDD and review stay upstream's; this adds the visual half of `verification-before-completion`.
@@ -15,21 +16,30 @@ planning, TDD and review stay upstream's; this adds the visual half of `verifica
 Agents already have design skills ([frontend-design](https://github.com/anthropics/skills/tree/main/skills/frontend-design),
 [impeccable](https://github.com/pbakaus/impeccable), [ui-ux-pro-max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill),
 [taste-skill](https://github.com/Leonxlnx/taste-skill)) and browsers ([Playwright MCP](https://github.com/microsoft/playwright-mcp),
-[agent-browser](https://github.com/vercel-labs/agent-browser)). Three defects still go through all of them:
+[agent-browser](https://github.com/vercel-labs/agent-browser)). Some defects still go through all of them:
 
 - **A row that jumps after you click in it.** Cumulative Layout Shift leaves out every shift within 500 ms of
   user input (`hadRecentInput`), so Lighthouse cannot see it by definition. vproof presses each tab, radio and
   toggle from a fresh page and reads the row's layout position before and after, net of inner scrolling and
-  transforms, so a carousel scrolling to the picked item or a sphere turning its labels does not count.
+  transforms, plus the scroll the browser forces when the page gets shorter.
 - **A browser bar painted another colour than the page.** `theme-color` colours the phone's own interface,
-  which no screenshot contains and no audit compares with the page. vproof compares them in light and in dark.
-- **A screenshot that lies.** Headless Chromium on Linux hints fonts and draws text about 3% wider than visitors
-  see it, enough to wrap a line that never wraps for them. vproof turns hinting off and records which machine
-  measured what.
+  which no screenshot contains and no audit compares with the page. vproof compares it with the pixels of the
+  page's top edge, in light and in dark.
+- **Text over text that styles cannot settle.** Whether two crossing runs of text both show depends on
+  stacking contexts, transforms, opacity and blend modes. vproof reads the crossing's pixels on a held frame,
+  with each run's ink hidden in turn (a transparent CSS highlight: nothing in the page moves).
+- **"Needs review" counted as clean.** axe-core leaves text over gradients and pictures undecided; vproof reads
+  the pixels behind the visible letters and reports what fails as a candidate, or lists the element as unknown.
+- **A screenshot that lies.** Headless Chromium hides scrollbars, so a `100vw` block looks fine; on Linux it
+  hints fonts about 3% wider than visitors see them. vproof draws scrollbars on a desktop, turns hinting off,
+  enforces the page's own Content-Security-Policy, and records which machine measured what.
 
 And one rule the others bend: **nothing is scored.** Text over text, overflow, broken images, console errors,
 failed requests and axe-core's WCAG 2.2 A/AA findings are defects. Uneven gaps or a one-off 13.5 px are not;
-they are counted under "what the interface is made of" and left to a person.
+they are counted under "what the interface is made of" and left to a person. Newer checks (faint text axe-core
+could not judge, text cut off by its box, a reader's text spacing, 320 px reflow, invisible keyboard focus, a
+jump on hover, a load shift, a slow response, a control something lies on) report as candidates until they are
+shown not to cry wolf on reference sites.
 
 ## What it found on a real site
 
@@ -48,7 +58,12 @@ same page: Accessibility 100, Best Practices 100, SEO 100.
 The first fix left one jump that was news to its own author: on a desktop, German moved the stage 22.3 px.
 Measured over all 40 voice and language pairs, German needed a fifth line for the phrase, and its button
 labels wrapped beside the sphere. That fix shipped with an end-to-end test that picks every pair at six
-widths, and the site's CI now runs vproof in Chrome and in WebKit on every push.
+widths, and the site's CI runs vproof in Chrome and in WebKit on every push.
+
+On 2026-12-01 version 0.3.0 read the same page again: still 0 defects, and the 12 elements whose contrast
+axe-core had left undecided (on a phone; 7 on a desktop) were read from pixels, the lowest at 6.26:1. A chip
+0.2.0 reported only as "could not be pressed" is now named: a drag handle lies over a back chip of the orbit
+drawn at 25% opacity, by design.
 
 ## Use
 
@@ -65,18 +80,28 @@ the script and downloads the browser build if Playwright has none; a project tha
 axe-core is used as it is.
 
 Options: `--viewports phone,tablet,laptop,desktop`, `--schemes light,dark`, `--locale ru-RU`, `--browser webkit`
-(the engine of every iPhone browser), `--no-act` (press nothing), `--max-acts 40` and `--per-row 8` (limits per
-screen), `--source-sha <commit>`, `--fail` (exit 1 on defects), `--strict` (exit 3 when the limits left
-exercisable controls unpressed). Each run writes `run.json`, `shots/`, `report.html` and `receipt.json`.
+(the engine iPhone browsers use), `--storage-state <file>` (signed in; presses happen, so use a test backend),
+`--no-act` (press nothing), `--no-narrow` (skip the 320 px look), `--max-acts 40` and `--per-row 8` (limits per
+screen), `--source-sha <commit>`, `--ratchet <file>`, `--fail` (exit 1 on defects), `--strict` (exit 3 when
+controls were left unpressed or contrast or a crossing could not be read). Each run writes `run.json`, `shots/`,
+`report.html` and `receipt.json` into a new folder.
 
-**Coverage is part of the result.** Every control on every screen is counted as found, exercisable (one vproof
-can use and put back: a pick, a toggle, a disclosure, a select), exercised, or skipped with its reason. A clean
-screen with controls left unpressed says so; nothing untested is reported as fine.
+**Coverage is part of the result.** Every control on every screen, inside open shadow roots too, is counted as
+found, exercisable (one vproof can use and put back: a pick, a toggle, a disclosure, a select), exercised,
+blocked (something else lies on it, named), failed, or skipped with its reason. Nothing untested is reported
+as fine, and what could not be decided is listed as unknown.
+
+**Before and after** sorts defects into fixed, still there, new or grown, gone but not checked, and controls
+lost: a row that became unpressable is not a fixed jump.
+
+**The ratchet** lets a page with debt gate its CI today: `vproof ratchet <runDir> --write vproof-ratchet.json`
+writes ceilings per page, class and screen; `--ratchet vproof-ratchet.json` fails when anything goes over, moves
+to another screen, or improves without the ceiling being lowered in the same commit.
 
 **The receipt binds the result to what produced it**: the tool's own bytes, browser and library versions, the
-options, the URL as asked and as served, the source commit, the times, and the sha256 of every evidence file.
-`vproof verify <runDir>` recomputes them, so a screenshot from another run cannot pass for this one. In GitHub
-Actions the result also lands in the job summary.
+options, the URL as asked and as served, the source commit, the times, the verdict, and the sha256 of every
+evidence file. `vproof verify <runDir>` recomputes the hashes and judges `run.json`'s facts again, so neither a
+screenshot from another run nor a verdict typed by hand passes for this one.
 
 ```yaml
 - run: node vproof/skills/visual-proof/scripts/vproof.mjs http://127.0.0.1:3000/ --source-sha "$GITHUB_SHA" --out vproof --fail --strict
@@ -100,19 +125,30 @@ name and a description): copy `skills/visual-proof` into their skills folder.
 
 ## How we know it works
 
-`node test/run.mjs` serves 23 pages: one planted defect each, a clean twin for each, a page that is uneven by
-taste only, and a page with eleven different controls whose coverage is checked to the control (with a press
-budget of two and a per-row cap of one as well). A planted defect must be found exactly where it lives (class,
-viewport, scheme) with nothing else reported, and every clean page must come back empty. All 23 pass in
-Chromium and in WebKit (`VPROOF_BROWSER=webkit node test/run.mjs`).
+`node test/run.mjs` serves 63 pages and runs 6 checks that are not pages. Each page has one planted defect and
+a clean twin that must come back empty; one page is uneven by taste only; one page with eleven different
+controls has its coverage checked to the control. Forty of the pages are the holes version 0.2.0 was caught in
+(a crossing only with motion on, a page under its own Content-Security-Policy, a `100vw` block with a scrollbar,
+tabs in a shadow root, a translucent header under the phone's bar, a transparent header once scrolled, a
+gradient behind white text, a reader's text spacing, 320 px, keyboard focus, hover, a load shift) and the
+twins that 0.2.0 cried wolf on (a white menu card in a transparent fixed wrapper, a card lifted by a
+transform). The checks: compare must call a grown defect new and an unpressable row lost, verify must refuse a
+receipt or a run.json edited by hand, a used output folder must be refused, a flag may come before the URL,
+and the ratchet must hold per screen and refuse slack. Eight mutants, each breaking one of these mechanisms
+(no pixel reading, no forced scroll, unread contrast taken as clean, growth ignored, verdict not recomputed,
+reduced motion while reading, the security policy bypassed, slack allowed), are each caught by their page.
 
-Each rule is held to a mutant that must fail its page: ignoring occlusion fails the clean overlay, pressing
-only the first colour scheme misses the jump that exists only in dark, reporting the browser bar on a desktop
-fails the theme page, and counting unreached controls as exercised fails the budget page.
+A check counts as a defect only after it also ran on reference sites. On 2026-12-01: linear.app, stripe.com,
+vercel.com, github.com, apple.com, gov.uk, wikipedia.org, mozilla.org, figma.com, notion.com, tailwindcss.com,
+react.dev and developer.mozilla.org (bbc.com did not finish in 25 minutes). The corpus caught this release's own
+false alarms before you could: text seen through a frosted header, the same words drawn twice for an effect, a
+guest's 403 on an analytics ping, a header read before it had answered the scroll. Each was fixed and the sites
+read again. It also caught one wrong number (faint text read while it was still entering the screen), so faint
+text stays a candidate.
 
 ## Not in it
 
-It does not judge taste, write designs or replace Figma. What it measures is what a machine can prove; read the
-screens yourself before you say done.
+It does not judge taste, write designs or replace Figma, and it does not make a page WCAG compliant: axe-core's
+automated rules and the checks above are what a machine can prove. Read the screens yourself before you say done.
 
 MIT licence.

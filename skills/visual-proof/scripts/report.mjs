@@ -116,7 +116,7 @@ function coverage(run) {
   const rows = states
     .map((s) => {
       const c = s.coverage;
-      return `<tr><td>${esc(`${s.viewport} · ${s.scheme}`)}</td><td class="num">${c.discovered}</td><td class="num">${c.eligible}</td><td class="num">${c.tested}</td><td class="num">${c.skipped}</td></tr>`;
+      return `<tr><td>${esc(`${s.viewport} · ${s.scheme}`)}</td><td class="num">${c.discovered}</td><td class="num">${c.eligible}</td><td class="num">${c.tested}</td><td class="num">${c.blocked || 0}</td><td class="num">${c.skipped}</td></tr>`;
     })
     .join("");
   const reasons = {};
@@ -129,8 +129,8 @@ function coverage(run) {
     s.coverage.controls
       .map((c) => `<tr><td>${esc(c.name || "(no name)")}</td><td>${esc(c.role)}</td><td>${esc(c.kind || "")}</td><td>${esc(c.status)}</td><td>${esc(c.reason || "")}</td></tr>`)
       .join("");
-  return `<p class="meta">Found: every visible control. Exercisable: one vproof can use without leaving a trace (pick one of several, flip a toggle and back, open a disclosure and close it, choose each option of a select). A control that was not exercised has not been checked for jumps; it is not reported as fine.</p>
-<table><tr><th>screen</th><th>found</th><th>exercisable</th><th>exercised</th><th>skipped</th></tr>${rows}</table>
+  return `<p class="meta">Found: every visible control, inside open shadow roots too. Exercisable: one vproof can use without leaving a trace (pick one of several, flip a toggle and back, open a disclosure and close it, choose each option of a select). Blocked: something else lies on top of it, so a press would land there. A control that was not exercised has not been checked for jumps; it is not reported as fine.</p>
+<table><tr><th>screen</th><th>found</th><th>exercisable</th><th>exercised</th><th>blocked</th><th>not exercised</th></tr>${rows}</table>
 ${reasonRows ? `<h3 style="margin-top:14px">Why controls were skipped (all screens)</h3><table>${reasonRows}</table>` : ""}
 ${states.map((s) => `<details><summary class="meta">${esc(`${s.viewport} · ${s.scheme}`)}: every control</summary><table><tr><th>name</th><th>role</th><th>kind</th><th>status</th><th>reason</th></tr>${list(s)}</table></details>`).join("")}`;
 }
@@ -170,19 +170,34 @@ export function renderReport(run, opts) {
       ? Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="chip bad">${esc(k)} <b>${v}</b></span>`).join("")
       : `<span class="chip good">no defects found</span>`) +
     (covered.length ? `<span class="chip">exercised <b>${exercised}</b> of ${exercisable} exercisable (${found} controls found, all screens)</span>` : "");
+  const unverified = (diff && diff.unverified) || [];
+  const lost = (diff && diff.lost) || [];
   const compareStrip = diff
-    ? `<div class="strip"><span class="chip good">fixed <b>${diff.fixed.length}</b></span><span class="chip ${diff.remaining.length ? "bad" : ""}">still there <b>${diff.remaining.length}</b></span><span class="chip ${diff.introduced.length ? "bad" : ""}">new <b>${diff.introduced.length}</b></span></div>`
+    ? `<div class="strip"><span class="chip good">fixed <b>${diff.fixed.length}</b></span><span class="chip ${diff.remaining.length ? "bad" : ""}">still there <b>${diff.remaining.length}</b></span><span class="chip ${diff.introduced.length ? "bad" : ""}">new or grown <b>${diff.introduced.length}</b></span><span class="chip ${unverified.length ? "bad" : ""}">gone but not checked <b>${unverified.length}</b></span><span class="chip ${lost.length ? "bad" : ""}">controls lost <b>${lost.length}</b></span></div>`
     : "";
   const defects = diff
     ? [
-        ...diff.introduced.map((d) => card(d, run, runDir, outDir, "new")),
+        ...diff.introduced.map((d) => card(d, run, runDir, outDir, d.grew ? `grew from ${d.grew.from} to ${d.grew.to}` : "new")),
         ...diff.remaining.map((d) => card(d, run, runDir, outDir, "still there")),
+        ...unverified.map((d) => card(d, before, beforeDir, outDir, "gone, but what it was about could not be checked after")),
         ...diff.fixed.map((d) => card(d, before, beforeDir, outDir, "fixed")),
       ]
     : run.defects.map((d) => card(d, run, runDir, outDir));
-  const observations = run.observations.length
-    ? `<h2>Observations, not defects</h2><ul class="obs">${run.observations.map((o) => `<li>${esc(`${o.viewport || ""} ${o.scheme || ""}`.trim())}: ${esc(o.what)}${o.note ? ` (${esc(o.note)})` : ""}</li>`).join("")}</ul>`
+  const lostList = lost.length
+    ? `<h2>Controls lost</h2><p class="meta">Pressed before the change, no longer pressable after it.</p><ul class="obs">${lost.map((l) => `<li>${esc(`${l.viewport} · ${l.scheme}`)}: ${esc(l.name || l.role)} (${esc(l.now)}: ${esc(l.reason || "")})</li>`).join("")}</ul>`
     : "";
+  const unknowns = (run.unknowns || []).length
+    ? `<h2>Unknown</h2><p class="meta">What this run could not settle. None of it is counted as fine.</p><ul class="obs">${run.unknowns.map((u) => `<li>${esc(`${u.viewport} · ${u.scheme}`)}: ${esc(u.what)}</li>`).join("")}</ul>`
+    : "";
+  const candidates = run.observations.filter((o) => o.candidate);
+  const others = run.observations.filter((o) => !o.candidate);
+  const observations =
+    (candidates.length
+      ? `<h2>Candidates</h2><p class="meta">Measured the same way as defects, by checks that have not yet been shown to stay silent on clean pages and reference sites. They do not fail a build.</p><div class="cards">${candidates.map((d) => card(d, run, runDir, outDir, "candidate")).join("")}</div>`
+      : "") +
+    (others.length
+      ? `<h2>Observations, not defects</h2><ul class="obs">${others.map((o) => `<li>${esc(`${o.viewport || ""} ${o.scheme || ""}`.trim())}: ${esc(o.what)}${o.note ? ` (${esc(o.note)})` : ""}</li>`).join("")}</ul>`
+      : "");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Visual proof</title><style>${CSS}</style></head>
@@ -194,6 +209,8 @@ ${before ? `<div class="meta">compared with ${esc(before.url)} · ${esc(before.s
 <h2>Defects</h2>
 <p class="meta">Each one is something a visitor runs into, with the number that shows it and what measured it. Nothing here is a style preference.</p>
 <div class="cards">${defects.length ? defects.join("") : `<p class="empty">None of the measured defect classes occurs on these screens.</p>`}</div>
+${lostList}
+${unknowns}
 <h2>Coverage</h2>
 ${coverage(run)}
 <h2>Screens</h2>
