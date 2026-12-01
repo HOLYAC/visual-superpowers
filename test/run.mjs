@@ -12,6 +12,16 @@
 // lost, verify must refuse a verdict typed into a receipt, a used --out must be refused, a flag may come before
 // the URL, and the ratchet must hold per screen and refuse slack.
 //
+// The 0.4.0 pages are the holes the 0.3 audit and the reference sites found: text that is not drawn (pills under a
+// layer of the page's own colour, as on vercel.com) read as drawn in that colour, 1:1; text under a dialog's
+// backdrop (bbc.com) read as text over the backdrop's grey, while faint text under a transparent stretched link
+// must still be read; text at 45% opacity read as if opaque; a layer changing colour under still letters read
+// from one instant of it; an entrance that ended while vproof waited counted as motion, which hid a crossing; a
+// modal menu put back by a click it refuses, the page reloaded for it; a press that ended in an error passing
+// --strict. And three checks: every part of a receipt is run.json's; a one-step comparison fails on controls
+// lost (--fail) and on what it could not check again (--strict), with the run compared with sealed beside it;
+// and so are the ratchet's ceilings.
+//
 // Coverage is checked to the control: a page with eleven different controls must report exactly which five
 // can be exercised, that all five were, and why each of the other six was left alone; the same page with a
 // press budget of two, or a per-row cap of one, must say what the limit left unpressed.
@@ -21,11 +31,12 @@
 //   VPROOF_BROWSER=webkit node test/run.mjs
 
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compareRuns, ratchetCheck, ratchetFrom } from "../skills/visual-proof/scripts/court.mjs";
+import { compareRuns, ratchetCheck, ratchetFrom, verdictOf } from "../skills/visual-proof/scripts/court.mjs";
 import { capture } from "../skills/visual-proof/scripts/vproof.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -120,6 +131,68 @@ const GROWING_TABS = `<style>[role=tablist]{display:flex;gap:8px;padding:24px}[r
 const bare = (body, head = "") =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${head}<title>t</title>` +
   `<style>body{margin:0;font:16px/1.45 Arial,Helvetica,sans-serif;color:#111;background:#fff}</style></head><body>${body}</body></html>`;
+
+// vercel.com, 2026-12-01: pills with white text that slide out of a card on hover sit, at rest, under an opaque
+// layer of the page's own colour. Their letters change no pixel and their colour is close to the page's, which
+// 0.3 read as "drawn in the colour behind them", 1:1. Covered, or cut away by a clip-path that hover lifts, they
+// are no contrast question; in view, the same pills over the same light blue are faint (about 2.8:1) and must be read.
+const PILLS = (mode) =>
+  bare(`<style>body{background:#fafafa}.card{position:relative;display:block;width:420px;height:220px;margin:40px;color:#171717;text-decoration:none;border:1px solid #ddd}
+.stack{position:absolute;inset:0;pointer-events:${mode === "clip" ? "auto;clip-path:inset(0 0 100% 0)" : "none"};color:#fff}.card:hover .stack{clip-path:none}
+.pill{position:absolute;display:flex;align-items:center;height:44px;padding:0 16px;border-radius:8px;font:600 16px Arial;background:linear-gradient(90deg,#5b9cf0,#6aa6f2)}
+.veil{position:absolute;inset:0;background:#fafafa;padding:24px}</style>
+<main><h1 style="margin:40px 40px 0">Templates</h1><a class="card" href="#templates"><div class="stack"><div class="pill" style="left:40px;top:60px"><span>Next.js</span></div><div class="pill" style="left:160px;top:120px"><span>Svelte</span></div></div>
+${mode === "veil" ? `<p class="veil">Start from a template</p>` : ""}</a></main>`);
+
+// White letters over a layer whose colour swings while the letters stand still: no position of the text shows
+// it, its pixels do. A number read from one instant of it would be a guess.
+const PULSE = (moving) =>
+  bare(`<style>.box{position:relative;margin:40px;padding:40px;background:linear-gradient(90deg,#f4f4f4,#e6e6e6)}.glow{position:absolute;inset:0;background:linear-gradient(90deg,#c4c4c4,#d0d0d0)${moving ? ";animation:pulse .3s infinite alternate" : ""}}
+@keyframes pulse{to{opacity:.1}}.box p{position:relative;margin:0;color:#fff;font:600 18px Arial}</style>
+<div class="box"><div class="glow"></div><p>Live now: the voice studio</p></div>`);
+
+// A heading that slides in for two seconds and, where it stops, lies over a line of text. The entrance is over
+// before a visitor reads it; 0.3 compared a look taken mid-way with one after it and called the heading moving.
+const ENTRANCE = (overlaps) =>
+  bare(`<style>@keyframes slide{from{transform:translateX(-160px)}to{transform:none}}main{position:relative;padding:40px}
+h2{font:700 30px Arial;margin:0;animation:slide 2s ease-out both}.under{position:absolute;left:${overlaps ? 60 : 460}px;top:52px;margin:0;font:20px Arial;color:#c00}</style>
+<main><h2>Voices for every story</h2><p class="under">Ninety voices, thirty languages</p></main>`);
+
+// bbc.com, 2026-12-01: a cookie dialog dims the whole page with a backdrop, and every line under it was read as
+// dark text over the backdrop's grey, 1.5 to 3:1. A visitor sees the page through that layer, not the text over
+// what is behind it. A layer that paints nothing (a link stretched over its card) leaves faint text as drawn,
+// and it must still be read.
+const UNDER_A_LAYER = (backdrop) =>
+  bare(`<style>.card{position:relative;max-width:520px;margin:40px;padding:40px;background:linear-gradient(90deg,#f4f4f4,#e6e6e6)}.card h2{margin:0 0 8px;font:700 22px Arial}.card h2 a{color:#111;text-decoration:none}
+.card p{margin:0;font:16px Arial;color:${backdrop ? "#111" : "#9a9a9a"}}.card-link::after{content:"";position:absolute;inset:0}
+.backdrop{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center}.backdrop div{background:#fff;padding:24px;max-width:320px;font:16px Arial}</style>
+<main><div class="card"><h2><a class="card-link" href="#story">Storm brings flash floods</a></h2><p>Thousands are in the dark tonight</p></div></main>
+${backdrop === "frame" ? `<iframe title="Cookies" style="position:fixed;inset:0;width:100%;height:100%;border:0" srcdoc="${'<body style=&quot;margin:0;height:100vh;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;font:16px Arial&quot;><div style=&quot;background:#fff;padding:24px&quot;>Let us know you agree to cookies.</div></body>'}"></iframe>` : backdrop ? `<div class="backdrop"><div role="dialog" aria-modal="true" aria-label="Cookies">Let us know you agree to cookies.</div></div>` : ""}`);
+
+// A menu that is modal while open, as Radix and most menu libraries make it: everything outside it, its own
+// button included, stops taking the pointer until Escape closes it.
+const MODAL_MENU = bare(`<style>nav{padding:24px}button{font:16px Arial;padding:8px 14px}#menu{position:absolute;top:70px;left:24px;border:1px solid #888;background:#fff;padding:8px 0;pointer-events:auto}#menu a{display:block;padding:6px 16px;color:#111}</style>
+<nav><button type="button" aria-expanded="false" aria-haspopup="menu" id="open">Menu</button><div id="menu" role="menu" hidden><a role="menuitem" href="#a">Profile</a><a role="menuitem" href="#b">Settings</a></div></nav>
+<p style="padding:0 24px">${LOREM}</p>
+<script>
+const b = document.getElementById("open"), m = document.getElementById("menu");
+const set = (open) => { b.setAttribute("aria-expanded", String(open)); m.hidden = !open; document.body.style.pointerEvents = open ? "none" : ""; };
+b.addEventListener("click", () => set(b.getAttribute("aria-expanded") !== "true"));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") set(false); });
+</script>`);
+
+// A toggle whose press holds the page's main thread for 4.5 s (a heavy re-render): the press outlasts its 3 s
+// and ends in an error that is not "something lies on it". Whether that control moves its row stays open, and
+// --strict must say so.
+const HANGS = (hangs) =>
+  bare(`<style>div{padding:24px}button{font:16px Arial;padding:8px 14px}</style><div><button type="button" aria-pressed="false" id="auto">Autoplay</button></div>
+<script>
+const b = document.getElementById("auto");
+b.addEventListener("click", () => {
+  ${hangs ? "const t = performance.now(); while (performance.now() - t < 4500) {}" : ""}
+  b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true"));
+});
+</script>`);
 
 const SHADOW_TABS = (grow) =>
   bare(`<x-tabs></x-tabs><script>
@@ -498,15 +571,13 @@ document.querySelectorAll('.reveal').forEach((el) => io.observe(el));</script>`)
     // White on a light gradient: axe-core marks it "needs review" and 0.2.0 counted that as clean.
     html: bare(`<div style="background:linear-gradient(90deg,#f4f4f4,#e6e6e6);padding:40px"><p style="color:#fff;font:600 18px Arial;margin:0">Start your free trial</p></div>`),
     opts: DESKTOP,
-    expect: [],
-    observe: { contrast: ["desktop/light"] },
+    expect: at("contrast", ["desktop/light"]),
   },
   {
     name: "b11-text-on-gradient-clean",
     html: bare(`<div style="background:linear-gradient(90deg,#f4f4f4,#e6e6e6);padding:40px"><p style="color:#111;font:600 18px Arial;margin:0">Start your free trial</p></div>`),
     opts: DESKTOP,
     expect: [],
-    observe: { contrast: [] },
   },
   {
     name: "b12-row-past-the-edge",
@@ -515,8 +586,7 @@ document.querySelectorAll('.reveal').forEach((el) => io.observe(el));</script>`)
     html: bare(`<style>.row{display:flex;gap:12px;overflow-x:auto;white-space:nowrap;padding:24px}.chip{flex:none;padding:10px 16px;border-radius:999px;background:linear-gradient(90deg,#f4f4f4,#e6e6e6);color:#fff;font:600 16px Arial}</style>
 <h1 style="padding:0 24px">Voices</h1><div class="row" role="region" aria-label="Voices" tabindex="0">${["Anna", "Boris", "Clara", "Dmitri", "Elena", "Fyodor", "Galina", "Igor"].map((n) => `<span class="chip">${n} reads the news</span>`).join("")}</div>`),
     opts: PHONE,
-    expect: [],
-    observe: { contrast: ["phone/light"] },
+    expect: at("contrast", ["phone/light"]),
     strictUnknowns: 0,
   },
   {
@@ -525,7 +595,6 @@ document.querySelectorAll('.reveal').forEach((el) => io.observe(el));</script>`)
 <h1 style="padding:0 24px">Voices</h1><div class="row" role="region" aria-label="Voices" tabindex="0">${["Anna", "Boris", "Clara", "Dmitri", "Elena", "Fyodor", "Galina", "Igor"].map((n) => `<span class="chip">${n} reads the news</span>`).join("")}</div>`),
     opts: PHONE,
     expect: [],
-    observe: { contrast: [] },
     strictUnknowns: 0,
   },
   { name: "b13-shadow-root-jump", html: SHADOW_TABS(true), opts: DESKTOP, expect: at("jump", ["desktop/light"]), shadowControls: 3 },
@@ -545,6 +614,35 @@ document.querySelectorAll('.reveal').forEach((el) => io.observe(el));</script>`)
     expect: [],
     observe: { "load-shift": [] },
   },
+  // ---- 0.4.0: the holes the 0.3 audit found (v7m Decisions 562, 563 and this release's) ----
+  { name: "c1-pills-under-a-veil", html: PILLS("veil"), opts: DESKTOP, expect: [], strictUnknowns: 0 },
+  { name: "c1-pills-cut-by-clip-path", html: PILLS("clip"), opts: DESKTOP, expect: [], strictUnknowns: 0 },
+  { name: "c1-pills-in-view", html: PILLS("shown"), opts: DESKTOP, expect: at("contrast", ["desktop/light"]), strictUnknowns: 0 },
+  {
+    name: "c2-faded-text",
+    // Dark text at 45% opacity over a light gradient is grey on grey as drawn, under 3:1; 0.3 read its colour as opaque.
+    html: bare(`<div style="background:linear-gradient(90deg,#f4f4f4,#e6e6e6);padding:40px"><p style="color:#111;opacity:.45;font:16px Arial;margin:0">Cancel any time from your account</p></div>`),
+    opts: DESKTOP,
+    expect: at("contrast", ["desktop/light"]),
+    strictUnknowns: 0,
+  },
+  {
+    name: "c2-faded-text-clean",
+    html: bare(`<div style="background:linear-gradient(90deg,#f4f4f4,#e6e6e6);padding:40px"><p style="color:#111;opacity:.9;font:16px Arial;margin:0">Cancel any time from your account</p></div>`),
+    opts: DESKTOP,
+    expect: [],
+    strictUnknowns: 0,
+  },
+  { name: "c3-pulse-under-still-text", html: PULSE(true), opts: DESKTOP, expect: [], observe: { "contrast-not-judged": ["desktop/light"] }, strictUnknowns: 0 },
+  { name: "c3-pulse-held-still", html: PULSE(false), opts: DESKTOP, expect: at("contrast", ["desktop/light"]), observe: { "contrast-not-judged": [] }, strictUnknowns: 0 },
+  { name: "c4-entrance-then-overlap", html: ENTRANCE(true), opts: DESKTOP, expect: at("overlap", ["desktop/light"]), observe: { "overlap-moving": [] } },
+  { name: "c4-entrance-clean", html: ENTRANCE(false), opts: DESKTOP, expect: [] },
+  { name: "c5-modal-menu", html: MODAL_MENU, opts: DESKTOP, expect: [], observe: { "restore-failed": [] } },
+  { name: "c6-press-hangs", html: HANGS(true), opts: DESKTOP, expect: [], failedPresses: 1 },
+  { name: "c6-press-hangs-clean", html: HANGS(false), opts: DESKTOP, expect: [], failedPresses: 0 },
+  { name: "c7-under-a-backdrop", html: UNDER_A_LAYER(true), opts: DESKTOP, expect: [], strictUnknowns: 0 },
+  { name: "c7-under-a-framed-dialog", html: UNDER_A_LAYER("frame"), opts: DESKTOP, expect: [], strictUnknowns: 0 },
+  { name: "c7-under-a-stretched-link", html: UNDER_A_LAYER(false), opts: DESKTOP, expect: at("contrast", ["desktop/light"]), strictUnknowns: 0 },
 ];
 
 // ---- serving the pages ---------------------------------------------------------------------------------
@@ -613,6 +711,11 @@ async function runCase(c, origins) {
     const n = run.unknowns.filter((u) => u.kind === "contrast" || u.kind === "overlap").reduce((s, u) => s + u.count, 0);
     if (n !== c.strictUnknowns) problems.push(`${n} unknown that --strict fails on (${run.unknowns.map((u) => `${u.kind}: ${u.what}`).join("; ").slice(0, 200)}), expected ${c.strictUnknowns}`);
   }
+  if (c.failedPresses !== undefined) {
+    const v = verdictOf(run, { strict: true });
+    if (v.failed !== c.failedPresses) problems.push(`${v.failed} press(es) ended in an error, expected ${c.failedPresses}`);
+    if (v.failed && v.exit !== 3) problems.push(`--strict should exit 3 when a press ended in an error, got ${v.exit}`);
+  }
   if (c.shadowControls !== undefined) {
     for (const s of run.states.filter((x) => x.coverage)) if (s.coverage.shadow !== c.shadowControls) problems.push(`${s.viewport}/${s.scheme}: ${s.coverage.shadow} control(s) found in shadow roots, expected ${c.shadowControls}`);
   }
@@ -622,6 +725,8 @@ async function runCase(c, origins) {
 
 // ---- what is not a page --------------------------------------------------------------------------------
 
+// A folder a check writes into, emptied first: a filtered run keeps OUT, and vproof refuses a used --out.
+const fresh = (dir) => (rmSync(dir, { recursive: true, force: true }), dir);
 const cli = (args) =>
   new Promise((done) => execFile(process.execPath, [VPROOF, ...args], { encoding: "utf8", timeout: 600_000 }, (e, stdout, stderr) => done({ status: e ? (typeof e.code === "number" ? e.code : null) : 0, stdout, stderr })));
 
@@ -664,7 +769,7 @@ const CHECKS = [
     // A run with a defect, sealed; then the receipt is edited to say there was none, and separately run.json.
     async run(o) {
       o.table.set("/sealed.html", { body: bare(`<div style="position:relative;padding:24px"><p style="font:700 28px Arial;margin:0">Overlapping title</p><p style="position:absolute;top:30px;left:30px;font:20px Arial;margin:0;color:#c00">Second line on top</p></div>`) });
-      const dir = join(OUT, "sealed");
+      const dir = fresh(join(OUT, "sealed"));
       const r = await cli([`${o.self}/sealed.html`, "--out", dir, "--viewports", "desktop", "--schemes", "light", "--no-act", "--fail"]);
       const problems = [];
       if (r.status !== 1) problems.push(`the sealed run should exit 1 with --fail, got ${r.status}: ${(r.stderr || r.stdout).slice(0, 300)}`);
@@ -691,7 +796,7 @@ const CHECKS = [
   {
     name: "used-out-refused",
     async run(o) {
-      const dir = join(OUT, "used-out");
+      const dir = fresh(join(OUT, "used-out"));
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "left-over.png"), "not from this run");
       const r = await cli([`${o.self}/overlap-clean.html`, "--out", dir, "--viewports", "desktop", "--schemes", "light", "--no-act"]);
@@ -701,7 +806,7 @@ const CHECKS = [
   {
     name: "flag-before-url",
     async run(o) {
-      const r = await cli(["--no-act", `${o.self}/overlap-clean.html`, "--out", join(OUT, "flag-first"), "--viewports", "desktop", "--schemes", "light"]);
+      const r = await cli(["--no-act", `${o.self}/overlap-clean.html`, "--out", fresh(join(OUT, "flag-first")), "--viewports", "desktop", "--schemes", "light"]);
       return r.status === 0 ? [] : [`--no-act before the URL should run, got ${r.status}: ${(r.stderr || r.stdout).slice(0, 200)}`];
     },
   },
@@ -727,6 +832,143 @@ const CHECKS = [
       if (slack.pass || !slack.rows.some((r) => r.state === "SLACK" && r.found === 0)) problems.push("a fix without lowering the ceiling should fail as slack");
       const lostCoverage = ratchetCheck([mk([d("phone")], 2)], file);
       if (lostCoverage.pass) problems.push("controls that are no longer tested should fail the ratchet");
+      return problems;
+    },
+  },
+  {
+    name: "receipt-forged-parts",
+    // The page, the commit, the coverage and the flags in a receipt are run.json's, and so is every count in its
+    // verdict: any of them typed in by hand is refused, not only the defects.
+    async run(o) {
+      o.table.set("/parts.html", { body: bare(`<main style="padding:24px"><h1>Plans</h1><p><button type="button" aria-pressed="false">Yearly</button></p></main>`) });
+      const dir = fresh(join(OUT, "parts"));
+      const r = await cli([`${o.self}/parts.html`, "--out", dir, "--viewports", "desktop", "--schemes", "light", "--source-sha", "abc1234", "--strict"]);
+      const problems = [];
+      if (r.status !== 0) problems.push(`the sealed run should exit 0, got ${r.status}: ${(r.stderr || r.stdout).slice(0, 300)}`);
+      const clean = await cli(["verify", dir]);
+      if (clean.status !== 0) problems.push(`an untouched run should verify, got ${clean.status}: ${clean.stdout.slice(0, 400)}`);
+      const receiptPath = join(dir, "receipt.json");
+      const original = readFileSync(receiptPath, "utf8");
+      const forgeries = {
+        "another commit": (x) => (x.target.sourceSha = "deadbee"),
+        "another page": (x) => (x.target.url = "https://example.com/"),
+        "more controls pressed": (x) => (x.coverage[0].tested += 1),
+        "--strict taken back": (x) => (x.config.strict = false),
+        "a press that failed": (x) => (x.verdict.failed = 1),
+      };
+      for (const [what, edit] of Object.entries(forgeries)) {
+        const forged = JSON.parse(original);
+        edit(forged);
+        writeFileSync(receiptPath, JSON.stringify(forged, null, 2));
+        const v = await cli(["verify", dir]);
+        if (v.status !== 1) problems.push(`a receipt with ${what} should be refused, got ${v.status}`);
+      }
+      writeFileSync(receiptPath, original);
+      return problems;
+    },
+  },
+  {
+    name: "compare-one-step",
+    // vproof <url> --compare <before>: a row pressed before and covered after is lost, which fails --fail, and its
+    // jump can no longer be checked, which fails --strict. The run compared with is sealed beside the new one, so
+    // verify gives the same exit, and refuses when that copy is edited.
+    async run(o) {
+      o.table.set("/one-before.html", { body: bare(GROWING_TABS) });
+      o.table.set("/one-after.html", { body: bare(GROWING_TABS + `<div style="position:absolute;left:0;top:0;width:100%;height:120px;z-index:10"></div>`) });
+      const args = ["--viewports", "desktop", "--schemes", "light"];
+      const before = fresh(join(OUT, "one-before"));
+      const problems = [];
+      const b = await cli([`${o.self}/one-before.html`, "--out", before, ...args]);
+      if (b.status !== 0) problems.push(`the run before should exit 0 without --fail, got ${b.status}: ${(b.stderr || b.stdout).slice(-300)}`);
+      const failDir = fresh(join(OUT, "one-after-fail"));
+      const f = await cli([`${o.self}/one-after.html`, "--out", failDir, ...args, "--compare", before, "--fail"]);
+      if (f.status !== 1) problems.push(`controls lost under --fail should exit 1, got ${f.status}: ${f.stdout.slice(-300)}`);
+      const s = await cli([`${o.self}/one-after.html`, "--out", fresh(join(OUT, "one-after-strict")), ...args, "--compare", before, "--strict"]);
+      if (s.status !== 3) problems.push(`a defect that cannot be checked after the change should exit 3 under --strict, got ${s.status}: ${s.stdout.slice(-300)}`);
+      const copyPath = join(failDir, "before.json");
+      if (!existsSync(copyPath)) return [...problems, "the run compared with should be sealed beside the new one (before.json)"];
+      const v = await cli(["verify", failDir]);
+      if (v.status !== 0) problems.push(`the sealed comparison should verify, got ${v.status}: ${v.stdout.slice(0, 400)}`);
+      const copy = JSON.parse(readFileSync(copyPath, "utf8"));
+      for (const st of copy.states) for (const c of (st.coverage && st.coverage.controls) || []) c.status = "skipped";
+      writeFileSync(copyPath, JSON.stringify(copy, null, 2));
+      const t = await cli(["verify", failDir]);
+      if (t.status !== 1) problems.push(`an edited copy of the run compared with should be refused, got ${t.status}`);
+      return problems;
+    },
+  },
+  {
+    name: "ratchet-sealed",
+    // vproof <url> --ratchet <file>: the ceilings are sealed beside the run and the ratchet's result is recomputed.
+    async run(o) {
+      const dir = fresh(join(OUT, "ratchet-sealed"));
+      const file = join(OUT, "ratchet-ceilings.json");
+      writeFileSync(file, JSON.stringify({ version: 1, ceilings: {} }));
+      const r = await cli([`${o.self}/overlap-clean.html`, "--out", dir, "--viewports", "desktop", "--schemes", "light", "--no-act", "--ratchet", file]);
+      const problems = [];
+      if (r.status !== 0) problems.push(`a run within its ceilings should exit 0, got ${r.status}: ${(r.stderr || r.stdout).slice(-300)}`);
+      const receiptPath = join(dir, "receipt.json");
+      const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
+      if (!receipt.evidence.some((e) => e.path === "ratchet.json")) problems.push("the ceilings the run was held to should be sealed beside it");
+      if (receipt.verdict.ratchet !== "holds") problems.push(`the receipt should say the ratchet holds, says ${receipt.verdict.ratchet}`);
+      const v = await cli(["verify", dir]);
+      if (v.status !== 0) problems.push(`an untouched run should verify, got ${v.status}: ${v.stdout.slice(0, 400)}`);
+      receipt.verdict = { ...receipt.verdict, ratchet: "does not hold", exit: 1 };
+      writeFileSync(receiptPath, JSON.stringify(receipt, null, 2));
+      const f = await cli(["verify", dir]);
+      if (f.status !== 1) problems.push(`a ratchet result typed into the receipt should be refused, got ${f.status}`);
+      return problems;
+    },
+  },
+  {
+    name: "source-and-cause",
+    // A React 19 _debugStack frame and React 18 _debugSource point to file:line on defects; a jumping row names the
+    // box whose size changed and the flex alignment that carried the shift, and verify refuses a compare path outside evidence.
+    async run(o) {
+      o.table.set(
+        "/source-cause.html",
+        {
+          body: bare(`<style>.col{height:380px;display:flex;flex-direction:column;justify-content:center;gap:12px;padding:24px}
+.tabs{display:flex;gap:8px}.tabs button{min-height:34px;padding:0 12px;font:inherit}.ov{position:relative;margin-top:8px}.ov span{position:absolute;left:20px;top:4px;font-weight:700;color:#b00}</style>
+<main class="col"><div class="ov"><p id="p1" style="margin:0">Voices for every story</p><span id="b1">NEW</span></div>
+<div role="tablist" aria-label="Voices" class="tabs"><button role="tab" aria-selected="true">Anna</button><button role="tab" aria-selected="false">Boris</button></div>
+<p id="phrase" style="margin:0">One short line.</p></main>
+<script>
+document.getElementById("b1").__reactFiber$19 = { _debugStack: { stack: "Error: react-stack-top-frame\\n    at jsxDEV (http://127.0.0.1:3000/node_modules/react/jsx-dev-runtime.js:40:12)\\n    at HeroBadge (http://127.0.0.1:3000/src/components/Hero.tsx:42:9)" } };
+const phrase = document.getElementById("phrase");
+phrase.__reactFiber$18 = { _debugSource: { fileName: "webpack-internal:///./src/components/VoiceStage.tsx", lineNumber: 88 } };
+for (const tab of document.querySelectorAll('[role="tab"]')) tab.addEventListener("click", () => {
+  for (const t of document.querySelectorAll('[role="tab"]')) t.setAttribute("aria-selected", String(t === tab));
+  phrase.innerHTML = tab.textContent === "Boris" ? "First line<br>second line<br>third line." : "One short line.";
+});
+</script>`),
+        },
+      );
+      const dir = fresh(join(OUT, "source-cause"));
+      const r = await cli([`${o.self}/source-cause.html`, "--out", dir, "--viewports", "desktop", "--schemes", "light"]);
+      const problems = [];
+      if (r.status !== 0) problems.push(`source-cause run failed: ${r.status} ${(r.stderr || r.stdout).slice(-300)}`);
+      const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+      const ov = run.defects.find((d) => d.class === "overlap");
+      if (!ov || !(ov.sources || []).includes("src/components/Hero.tsx:42")) problems.push(`expected overlap source src/components/Hero.tsx:42, got ${JSON.stringify(ov && ov.sources)}`);
+      const jmp = run.defects.find((d) => d.class === "jump");
+      if (!jmp || !/p#phrase height .* in main\.col \(justify-content: center\)/.test(jmp.what)) problems.push(`expected jump to name p#phrase and main.col (justify-content: center), got ${jmp && jmp.what}`);
+      if (!jmp || !(jmp.sources || []).includes("src/components/VoiceStage.tsx:88")) problems.push(`expected jump source src/components/VoiceStage.tsx:88, got ${JSON.stringify(jmp && jmp.sources)}`);
+      // Escape-from-evidence check: run.json pointing compare outside the sealed evidence list must be refused even with matching sha256.
+      writeFileSync(join(OUT, "outside.json"), JSON.stringify(run, null, 2));
+      run.config = { ...run.config, compare: "../outside.json" };
+      const rawRun = Buffer.from(JSON.stringify(run, null, 2));
+      writeFileSync(join(dir, "run.json"), rawRun);
+      const receipt = JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8"));
+      receipt.config = run.config;
+      const ev = receipt.evidence.find((e) => e.path === "run.json");
+      ev.bytes = rawRun.length;
+      ev.sha256 = createHash("sha256").update(rawRun).digest("hex");
+      writeFileSync(join(dir, "receipt.json"), JSON.stringify(receipt, null, 2));
+      const escaped = await cli(["verify", dir]);
+      if (escaped.status !== 1 || !/not among the sealed evidence files/.test(escaped.stdout)) {
+        problems.push(`a compare path outside sealed evidence should be refused, got ${escaped.status}: ${escaped.stdout.slice(0, 300)}`);
+      }
       return problems;
     },
   },
@@ -773,8 +1015,9 @@ async function main() {
     for (const [p, f] of Object.entries(c.files || {})) table.set(p, f);
   }
   if (!only) rmSync(OUT, { recursive: true, force: true });
-  const cases = CASES.filter((c) => c.name.includes(only));
-  const checks = CHECKS.filter((c) => c.name.includes(only));
+  const wanted = (name) => only.split(",").some((part) => name.includes(part));
+  const cases = CASES.filter((c) => wanted(c.name));
+  const checks = CHECKS.filter((c) => wanted(c.name));
   let results = [];
   try {
     results = await pool(

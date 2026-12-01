@@ -1,6 +1,6 @@
 {
   "name": "vproof",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "description": "What a visitor would run into on a web page, measured in a real browser, with the evidence kept.",
   "type": "module",

@@ -20,8 +20,10 @@ Agents already have design skills ([frontend-design](https://github.com/anthropi
 
 - **A row that jumps after you click in it.** Cumulative Layout Shift leaves out every shift within 500 ms of
   user input (`hadRecentInput`), so Lighthouse cannot see it by definition. vproof presses each tab, radio and
-  toggle from a fresh page and reads the row's layout position before and after, net of inner scrolling and
-  transforms, plus the scroll the browser forces when the page gets shorter.
+  toggle from a fresh page, reads the row's layout position before and after (net of inner scrolling and
+  transforms, plus the scroll the browser forces when the page gets shorter), and names the box whose size changed
+  and the flex or grid alignment that carried the shift. When a development build leaves component stacks (React 19
+  `_debugStack`, React 18 `_debugSource`, Vue, Svelte), each defect also names `file:line`.
 - **A browser bar painted another colour than the page.** `theme-color` colours the phone's own interface,
   which no screenshot contains and no audit compares with the page. vproof compares it with the pixels of the
   page's top edge, in light and in dark.
@@ -29,17 +31,19 @@ Agents already have design skills ([frontend-design](https://github.com/anthropi
   stacking contexts, transforms, opacity and blend modes. vproof reads the crossing's pixels on a held frame,
   with each run's ink hidden in turn (a transparent CSS highlight: nothing in the page moves).
 - **"Needs review" counted as clean.** axe-core leaves text over gradients and pictures undecided; vproof reads
-  the pixels behind the visible letters and reports what fails as a candidate, or lists the element as unknown.
+  the pixels behind the visible letters, at the opacity they are drawn with, and reports what fails, or lists the
+  element as unknown. First it makes sure there is text to read: on screen, not cut away by its box, not faded
+  out, nothing painting over it (a dialog's backdrop, a frame), and its pixels the same at three free looks.
 - **A screenshot that lies.** Headless Chromium hides scrollbars, so a `100vw` block looks fine; on Linux it
   hints fonts about 3% wider than visitors see them. vproof draws scrollbars on a desktop, turns hinting off,
   enforces the page's own Content-Security-Policy, and records which machine measured what.
 
 And one rule the others bend: **nothing is scored.** Text over text, overflow, broken images, console errors,
-failed requests and axe-core's WCAG 2.2 A/AA findings are defects. Uneven gaps or a one-off 13.5 px are not;
-they are counted under "what the interface is made of" and left to a person. Newer checks (faint text axe-core
-could not judge, text cut off by its box, a reader's text spacing, 320 px reflow, invisible keyboard focus, a
-jump on hover, a load shift, a slow response, a control something lies on) report as candidates until they are
-shown not to cry wolf on reference sites.
+failed requests, faint text and axe-core's WCAG 2.2 A/AA findings are defects. Uneven gaps or a one-off 13.5 px
+are not; they are counted under "what the interface is made of" and left to a person. Newer checks (text cut off
+by its box, a reader's text spacing, 320 px reflow, invisible keyboard focus, a jump on hover, a load shift, a
+slow response, a control something lies on) report as candidates until they are shown not to cry wolf on
+reference sites.
 
 ## What it found on a real site
 
@@ -82,9 +86,10 @@ axe-core is used as it is.
 Options: `--viewports phone,tablet,laptop,desktop`, `--schemes light,dark`, `--locale ru-RU`, `--browser webkit`
 (the engine iPhone browsers use), `--storage-state <file>` (signed in; presses happen, so use a test backend),
 `--no-act` (press nothing), `--no-narrow` (skip the 320 px look), `--max-acts 40` and `--per-row 8` (limits per
-screen), `--source-sha <commit>`, `--ratchet <file>`, `--fail` (exit 1 on defects), `--strict` (exit 3 when
-controls were left unpressed or contrast or a crossing could not be read). Each run writes `run.json`, `shots/`,
-`report.html` and `receipt.json` into a new folder.
+screen), `--source-sha <commit>`, `--ratchet <file>`, `--fail` (exit 1 on defects, and on controls lost against
+`--compare`), `--strict` (exit 3 when its limits or an error left controls unpressed, when contrast or a crossing
+could not be read, or when a defect from before could not be checked again). Each run writes `run.json`,
+`shots/`, `report.html` and `receipt.json` into a new folder.
 
 **Coverage is part of the result.** Every control on every screen, inside open shadow roots too, is counted as
 found, exercisable (one vproof can use and put back: a pick, a toggle, a disclosure, a select), exercised,
@@ -100,8 +105,10 @@ to another screen, or improves without the ceiling being lowered in the same com
 
 **The receipt binds the result to what produced it**: the tool's own bytes, browser and library versions, the
 options, the URL as asked and as served, the source commit, the times, the verdict, and the sha256 of every
-evidence file. `vproof verify <runDir>` recomputes the hashes and judges `run.json`'s facts again, so neither a
-screenshot from another run nor a verdict typed by hand passes for this one.
+evidence file, the run compared with and the ceilings held to among them. `vproof verify <runDir>` recomputes
+the hashes, builds every part of the receipt again from `run.json`, and judges its facts again with the flags,
+the comparison and the ceilings the run had, so neither a screenshot from another run nor a commit, a page, a
+flag or a verdict typed by hand passes for this one.
 
 ```yaml
 - run: node vproof/skills/visual-proof/scripts/vproof.mjs http://127.0.0.1:3000/ --source-sha "$GITHUB_SHA" --out vproof --fail --strict
@@ -125,7 +132,7 @@ name and a description): copy `skills/visual-proof` into their skills folder.
 
 ## How we know it works
 
-`node test/run.mjs` serves 65 pages and runs 6 checks that are not pages. Each page has one planted defect and
+`node test/run.mjs` serves 79 pages and runs 10 checks that are not pages. Each page has one planted defect and
 a clean twin that must come back empty; one page is uneven by taste only; one page with eleven different
 controls has its coverage checked to the control. Forty-two of the pages are the holes version 0.2.0 was caught
 in (a crossing only with motion on, a page under its own Content-Security-Policy, a `100vw` block with a
@@ -133,19 +140,31 @@ scrollbar, tabs in a shadow root, a translucent header under the phone's bar, a 
 scrolled, a gradient behind white text, the same in a row that scrolls sideways past the edge, a reader's text
 spacing, 320 px, keyboard focus, hover, a load shift) and the
 twins that 0.2.0 cried wolf on (a white menu card in a transparent fixed wrapper, a card lifted by a
-transform). The checks: compare must call a grown defect new and an unpressable row lost, verify must refuse a
-receipt or a run.json edited by hand, a used output folder must be refused, a flag may come before the URL,
-and the ratchet must hold per screen and refuse slack. Eight mutants, each breaking one of these mechanisms
-(no pixel reading, no forced scroll, unread contrast taken as clean, growth ignored, verdict not recomputed,
-reduced motion while reading, the security policy bypassed, slack allowed), are each caught by their page.
+transform). Fourteen are the holes 0.3 was caught in: text that is not drawn read as drawn in the colour behind
+it, text under a dialog's backdrop or a dialog in a frame read against the dimming (while faint text under a
+transparent stretched link must still be read), text at 45% opacity read as if opaque, a layer changing colour
+under still letters read from one instant, an entrance that ended while vproof waited counted as motion (which
+hid a crossing), a modal menu put back by a click it refuses, a press that ended in an error passing `--strict`.
+The checks: compare must call a grown defect new and an unpressable row lost, verify must refuse a receipt or a
+run.json edited by hand (the verdict, the commit, the page, the coverage, the flags), a one-step comparison must
+fail on controls lost and on what it could not check again, with the run compared with sealed beside it, and so
+must the ratchet's ceilings; a used output folder must be refused, a flag may come before the URL, and the
+ratchet must hold per screen and refuse slack. Twenty-two mutants, each breaking one of these mechanisms, are
+each caught by their page or check, and each failure names what broke.
 
 A check counts as a defect only after it also ran on reference sites. On 2026-12-01: linear.app, stripe.com,
-vercel.com, github.com, apple.com, gov.uk, wikipedia.org, mozilla.org, figma.com, notion.com, tailwindcss.com,
-react.dev and developer.mozilla.org (bbc.com did not finish in 25 minutes). The corpus caught this release's own
-false alarms before you could: text seen through a frosted header, the same words drawn twice for an effect, a
-guest's 403 on an analytics ping, a header read before it had answered the scroll. Each was fixed and the sites
-read again. It also caught one wrong number (faint text read while it was still entering the screen), so faint
-text stays a candidate.
+vercel.com, github.com, apple.com, gov.uk, wikipedia.org, mozilla.org, figma.com, notion.com, bbc.com,
+tailwindcss.com, react.dev and developer.mozilla.org. In 0.3 the corpus caught that release's own false alarms
+before you could (text seen through a frosted header, the same words drawn twice for an effect, a guest's 403 on
+an analytics ping, a header read before it had answered the scroll) and one wrong number, which 0.3 explained
+wrongly as text still entering the screen: on vercel.com, pills that slide out of a card on hover sit at rest
+under a layer of the page's own colour, and their white letters, changing no pixel, were read as drawn in it,
+1:1. Version 0.4 checks that text is there to read before it reads it, and the corpus, run again, found one more
+of the kind: every line under bbc.com's cookie dialog, which dims the page from inside a frame, read against the
+dimming. Fixed, planted, read again: of 593 elements read from pixels on fourteen sites, 30 are too faint, each
+held against its screenshot and its colours (a grey label at 80% on linear.app, sky-500 and translucent greys on
+tailwindcss.com, link blue on react.dev's grey cards, a code token, a key hint), none false. From 0.4 faint text
+is a defect.
 
 ## Not in it
 

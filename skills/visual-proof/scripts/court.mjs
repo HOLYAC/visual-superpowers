@@ -12,9 +12,11 @@
 
 export const COURT_VERSION = 1;
 
-// contrast (pixels behind text axe-core left undecided) stays a candidate: on the reference corpus its verdicts held,
-// but on one page an element still entering the screen was read where it was not, and the number came out wrong.
-export const PROMOTED = new Set(["overlap", "theme-bar", "overflow", "broken-image", "console", "http", "network", "jump"]);
+// contrast (pixels behind text axe-core left undecided) was promoted in 0.4.0. In 0.3 the corpus caught it twice
+// reading text that was not there to read: pills under a layer of the page's own colour (vercel.com) and every
+// line under a cookie dialog's dimming (bbc.com). Both kinds, and faded, moving and cut-off text, are now set
+// aside before any pixel is read; on fourteen reference sites every faint reading left was true.
+export const PROMOTED = new Set(["overlap", "theme-bar", "overflow", "broken-image", "console", "http", "network", "jump", "contrast"]);
 const promoted = (cls) => PROMOTED.has(cls) || cls.startsWith("axe:");
 
 // Resource types whose failure a visitor sees whatever origin served them: the page, its styles, scripts,
@@ -58,6 +60,7 @@ function judgeState(s, run) {
       prev.count++;
       prev.boxes.push(o.box);
       prev.numbers.places = prev.count;
+      for (const src of o.sources || []) if (!prev.sources.includes(src)) prev.sources.push(src);
       continue;
     }
     const item = {
@@ -67,6 +70,7 @@ function judgeState(s, run) {
           ? `with the text spacing a reader may set (WCAG 1.4.12), ${quote(o.texts[0])} and ${quote(o.texts[1])} are drawn over each other`
           : `${quote(o.texts[0])} and ${quote(o.texts[1])} are drawn over each other${o.frame === "scrolled" ? " once the page is scrolled" : ""}${o.moving ? " while they move" : ""}`,
       numbers: { width: o.ix, height: o.iy, places: 1 },
+      sources: [...(o.sources || [])],
       box: o.box,
       boxes: [o.box],
       count: 1,
@@ -126,6 +130,7 @@ function judgeState(s, run) {
         ? `content is cut off at the right edge${c ? `: ${c.what} reaches ${c.right} px on a ${o.viewport} px screen` : ""}`
         : `the page is ${o.scrollWidth} px wide on a ${o.viewport} px screen and scrolls sideways${c ? `: ${c.what} reaches ${c.right} px` : ""}`,
       numbers: { scrollWidth: o.scrollWidth, viewport: o.viewport },
+      sources: [...new Set((o.culprits || []).map((x) => x.source).filter(Boolean))],
       box: c ? c.box : null,
       oracle: "document scroll width against the viewport (scrollbars drawn on a desktop), culprits read from element boxes",
       sig: `overflow|${s.viewport}|${s.scheme}`,
@@ -170,6 +175,7 @@ function judgeState(s, run) {
       numbers: { elements: v.count },
       count: v.count,
       nodes: v.nodes,
+      sources: [...new Set((v.nodes || []).map((n) => n.source).filter(Boolean))],
       box: (v.nodes || []).find((n) => n.box)?.box || null,
       impact: v.impact,
       help: v.url,
@@ -193,27 +199,39 @@ function judgeState(s, run) {
       what: `text axe-core could not judge is too faint over what is behind it: ${low.length} element(s), the worst ${worst.ratio}:1 where ${worst.needed}:1 is needed (${worst.textColour} over ${worst.under})`,
       numbers: { elements: low.length, worst: worst.ratio, needed: worst.needed },
       count: low.length,
-      nodes: low.slice(0, 6).map((c) => ({ target: c.target, summary: `${c.ratio}:1 (needs ${c.needed}:1), text ${c.textColour}`, box: c.box })),
+      nodes: low.slice(0, 6).map((c) => ({ target: c.target, source: c.source || null, summary: `${c.ratio}:1 (needs ${c.needed}:1), text ${c.textColour}`, box: c.box })),
+      sources: [...new Set(low.map((c) => c.source).filter(Boolean))],
       box: worst.box,
-      oracle: "pixels behind the letters on a held frame, the letters hidden, against the computed text colour (WCAG 1.4.3)",
+      oracle: "pixels behind the letters on a held frame, the letters hidden, against the text colour at the opacity it is drawn with; only text drawn, uncovered and still (WCAG 1.4.3)",
       sig: `contrast|${s.viewport}|${s.scheme}`,
     });
   }
   const undecided = (f.contrast || []).filter((c) => c.ratio === undefined && !c.moving && !c.covered);
   if (undecided.length) unknowns.push({ ...where, kind: "contrast", count: undecided.length, what: `contrast of ${undecided.length} element(s) could be read neither by axe-core nor from pixels: ${[...new Set(undecided.map((c) => c.unknown))].join("; ")}` });
   const aside = (f.contrast || []).filter((c) => c.moving || c.covered);
-  if (aside.length) note({ class: "contrast-not-judged", what: `contrast of ${aside.length} element(s) not judged: ${aside.filter((c) => c.moving).length} moving when the frame was held, ${aside.filter((c) => c.covered).length} under something opaque at that moment` });
+  if (aside.length) {
+    const why = {};
+    for (const c of aside) {
+      const k = typeof (c.moving || c.covered) === "string" ? c.moving || c.covered : c.moving ? "moving when the frame was held" : "under something opaque at that moment";
+      why[k] = (why[k] || 0) + 1;
+    }
+    note({ class: "contrast-not-judged", what: `contrast of ${aside.length} element(s) not judged, as not drawn or not still: ${Object.entries(why).map(([k, n]) => `${n} ${k}`).join("; ")}` });
+  }
 
   // Pressing.
   const ex = f.explore || {};
   for (const r of ex.rows || []) {
     if (!r.moves || !r.moves.length) continue;
     const worst = Math.max(...r.moves.map((m) => m.worst));
+    const causes = [...new Set(r.moves.map((m) => m.cause).filter(Boolean))];
+    const sources = [...new Set(r.moves.map((m) => m.source).filter(Boolean))];
     add({
       class: "jump",
-      what: `the row ${r.label} moves when you use it: ${r.moves.map((m) => `${quote(m.name)} ${m.clamp ? `${m.worst} px (the page got shorter and the browser scrolled it)` : m.self ? `${m.dy !== null && Math.abs(m.dy) >= Math.abs(m.dx) ? m.dy : m.dx} px` : `row ${m.worst} px`}`).join(", ")}`,
+      what: `the row ${r.label} moves when you use it: ${r.moves.map((m) => `${quote(m.name)} ${m.clamp ? `${m.worst} px (the page got shorter and the browser scrolled it)` : m.self ? `${m.dy !== null && Math.abs(m.dy) >= Math.abs(m.dx) ? m.dy : m.dx} px` : `row ${m.worst} px`}`).join(", ")}${causes.length ? ` — caused by ${causes[0]}` : ""}`,
       numbers: { worst, presses: r.moves.length },
       moves: r.moves,
+      causes,
+      sources,
       keys: r.keys,
       shots: r.shots || null,
       box: null,
@@ -226,7 +244,7 @@ function judgeState(s, run) {
   // Candidates and other looks.
   for (const c of f.clipped || []) {
     if (c.ellipsis || c.moving) continue;
-    add({ class: "clipped-text", what: `${quote(c.text)} is cut off by ${c.by}: ${c.cut} px of its letters are hidden, with no ellipsis and nothing to scroll`, numbers: { cut: c.cut }, box: null, oracle: "glyph extent of each line against its clipping ancestors (overflow hidden or clip)", sig: `clipped-text|${s.viewport}|${s.scheme}|${c.text.slice(0, 40)}` });
+    add({ class: "clipped-text", what: `${quote(c.text)} is cut off by ${c.by}: ${c.cut} px of its letters are hidden, with no ellipsis and nothing to scroll`, numbers: { cut: c.cut }, sources: c.source ? [c.source] : [], box: null, oracle: "glyph extent of each line against its clipping ancestors (overflow hidden or clip)", sig: `clipped-text|${s.viewport}|${s.scheme}|${c.text.slice(0, 40)}` });
   }
   for (const c of (f.spacing && f.spacing.clipped) || []) {
     add({ class: "text-spacing", what: `with the text spacing a reader may set (WCAG 1.4.12), ${quote(c.text)} is cut off by ${c.by} (${c.cut} px)`, numbers: { cut: c.cut }, box: null, oracle: "line height 1.5, letter spacing 0.12em, word spacing 0.16em, paragraph spacing 2em, then the glyph extent of each line against its clipping ancestors", sig: `text-spacing|${s.viewport}|${s.scheme}|${c.text.slice(0, 40)}` });
@@ -275,19 +293,33 @@ export function judge(run) {
 
 const NOT_REACHED = /^the press budget ran out|^the per-row cap/;
 export const notReachedOf = (run) => run.states.reduce((n, s) => n + (s.coverage ? s.coverage.notReached : 0), 0);
+// Presses that ended in an error (not something lying on the control, which is a finding of its own, hit-blocked):
+// whether that control moves its row is as open as if it had never been reached.
+export const failedOf = (run) => run.states.reduce((n, s) => n + (s.coverage ? s.coverage.failed || 0 : 0), 0);
 export const strictUnknownsOf = (run) => (run.unknowns || []).filter((u) => STRICT_UNKNOWNS.has(u.kind)).reduce((n, u) => n + u.count, 0);
 
-export function verdictOf(run, opt) {
-  const defects = run.defects.length;
-  const notReached = notReachedOf(run);
-  const unknown = strictUnknownsOf(run);
-  return {
-    defects,
+// The exit code from everything a run was asked to hold. --fail: a defect, or a control that could be pressed
+// before a change and cannot after, fails it (1); so does a ratchet that does not hold. --strict: what the run
+// could not settle fails it (3): controls left unpressed by its limits or by an error, contrast or a crossing it
+// could not read, and a defect from before the change that could not be checked after it.
+export function exitOf(v, opt, diff = null, ratchet = null) {
+  if (opt.fail && (v.defects || (diff && diff.lost.length))) return 1;
+  if (ratchet && !ratchet.pass) return 1;
+  if (opt.strict && (v.notReached || v.failed || v.unknown || (diff && diff.unverified.length))) return 3;
+  return 0;
+}
+
+export function verdictOf(run, opt, diff = null, ratchet = null) {
+  const v = {
+    defects: run.defects.length,
     candidates: run.observations.filter((o) => o.candidate).length,
-    notReached,
-    unknown,
-    exit: opt.fail && defects ? 1 : opt.strict && (notReached || unknown) ? 3 : 0,
+    notReached: notReachedOf(run),
+    failed: failedOf(run),
+    unknown: strictUnknownsOf(run),
   };
+  if (diff) v.compare = { fixed: diff.fixed.length, remaining: diff.remaining.length, introduced: diff.introduced.length, unverified: diff.unverified.length, lost: diff.lost.length };
+  if (ratchet) v.ratchet = ratchet.pass ? "holds" : "does not hold";
+  return { ...v, exit: exitOf(v, opt, diff, ratchet) };
 }
 
 // ---- before and after ----------------------------------------------------------------------------------

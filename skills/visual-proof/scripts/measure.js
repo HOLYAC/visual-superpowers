@@ -14,7 +14,8 @@
 async (options) => {
   const mode = (options && options.mode) || "full";
   const doc = document.documentElement;
-  const kit = window.__vproof || { nodes: [], inMotion: () => false };
+  const kit = window.__vproof || { nodes: [], inMotion: () => false, sourceOf: () => null };
+  const sourceOf = (el) => (kit.sourceOf ? kit.sourceOf(el) : null);
   // The layout viewport, in the coordinates boxes and hit-testing use. innerWidth is the visual viewport: an
   // emulated phone zooms out to show a page wider than itself, and innerWidth grows with it.
   const vw = doc.clientWidth;
@@ -231,6 +232,7 @@ async (options) => {
         key: `${base}|${nth}`,
         role,
         name,
+        source: sourceOf(el),
         group: groups.get(box),
         // A declared group (tablist, radiogroup, toolbar…) is the row you pick in even when it wraps; a plain
         // parent only counts the controls on the same line as this one.
@@ -301,6 +303,7 @@ async (options) => {
       nodes.push(t);
       const fixed = pinned(el);
       const moving = kit.inMotion(el);
+      const source = sourceOf(el);
       let lines = 0, visible = 0, cutPx = 0, cutBy = null;
       for (const r of range.getClientRects()) {
         if (r.width < 1 || r.height < 1) continue;
@@ -326,11 +329,11 @@ async (options) => {
         }
         if (!seen) continue;
         visible++;
-        inks.push({ node, line: visible, text: text.slice(0, 48), fixed, moving, x0: seen.left + sx, y0: seen.top + sy, x1: seen.right + sx, y1: seen.bottom + sy });
+        inks.push({ node, line: visible, text: text.slice(0, 48), source, fixed, moving, x0: seen.left + sx, y0: seen.top + sy, x1: seen.right + sx, y1: seen.bottom + sy });
       }
       // Text a box cuts off where the visitor can neither scroll to it nor see an ellipsis that says so. A run
       // that is cut away whole is folded away (a collapsed panel), not cut: only a partly visible one counts.
-      if (cutBy && visible > 0) clipped.push({ node, text: text.slice(0, 60), lines, visible, cut: r1(cutPx), by: cutBy.by, ellipsis: cutBy.ellipsis, fixed, moving });
+      if (cutBy && visible > 0) clipped.push({ node, text: text.slice(0, 60), source, lines, visible, cut: r1(cutPx), by: cutBy.by, ellipsis: cutBy.ellipsis, fixed, moving });
     }
   }
 
@@ -401,7 +404,7 @@ async (options) => {
       clipped: cut,
       // With overflow-x hidden on the page nothing scrolls sideways; only cut-off content is a defect then,
       // not a decorative shape parked off-screen.
-      culprits: (cut ? content : deepest).slice(0, 5).map(({ el, r }) => ({ what: describe(el), right: r1(r.right + sx), width: r1(r.width), box: { x: r1(r.left + sx), y: r1(r.top + sy), w: r1(r.width), h: r1(r.height) } })),
+      culprits: (cut ? content : deepest).slice(0, 5).map(({ el, r }) => ({ what: describe(el), source: sourceOf(el), right: r1(r.right + sx), width: r1(r.width), box: { x: r1(r.left + sx), y: r1(r.top + sy), w: r1(r.width), h: r1(r.height) } })),
     };
   }
   if (mode === "overflow") {

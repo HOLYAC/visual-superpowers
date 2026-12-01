@@ -44,12 +44,12 @@ import { platform, release } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COURT_VERSION, compareRuns, judge, ratchetCheck, ratchetFrom, verdictOf } from "./court.mjs";
-import { decodePng, differing, dominant, maskedContrast, strokeContrast } from "./pixels.mjs";
+import { crop, decodePng, differing, dominant, maskedContrast, strokeContrast, textContrast } from "./pixels.mjs";
 import { renderReport } from "./report.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VERSION = "0.3.1";
-const RECEIPT_SCHEMA = 2;
+const VERSION = "0.4.0";
+const RECEIPT_SCHEMA = 3;
 const MEASURE = readFileSync(join(HERE, "measure.js"), "utf8");
 const KIT = readFileSync(join(HERE, "kit.js"), "utf8");
 const TOOL_FILES = ["vproof.mjs", "court.mjs", "pixels.mjs", "measure.js", "kit.js", "report.mjs"];
@@ -235,6 +235,7 @@ async function readCrossings(page, m, frame, movingNodes) {
     const B = m.inks[p.b];
     const item = {
       texts: [A.text, B.text],
+      sources: [...new Set([A.source, B.source].filter(Boolean))],
       box: p.box,
       ix: p.ix,
       iy: p.iy,
@@ -276,13 +277,44 @@ async function goTo(page, y) {
   await page.waitForTimeout(350);
 }
 
+// Three screenshots of the screen taken while the page moves freely, right before the last hold on each page: a
+// region that differs between any two of them is changing by itself (a fade, a colour, a picture or a layer
+// sliding under still text), which no position of the text itself shows. The gaps differ (150 ms, then 70 ms):
+// a motion that repeats every gap of one cannot repeat every gap of the other.
+const RUNNING = new WeakMap();
+const viewShot = (page) => page.screenshot().catch(() => null);
+
+// How many pixels of a region (viewport px) changed across the free looks; null when there are none for this
+// place. Identical screenshots are compared as bytes, without decoding.
+function changedBetween(page, rect) {
+  const run = RUNNING.get(page);
+  if (!run || run.shots.some((s) => !s)) return null;
+  if (run.same) return 0;
+  run.decoded = run.decoded || run.shots.map(decodePng);
+  const k = run.decoded[0].w / page.viewportSize().width;
+  const cut = (img) => crop(img, rect.x * k, rect.y * k, rect.w * k, rect.h * k);
+  const [a, b, c] = run.decoded.map(cut);
+  return Math.max(differing(a, b), differing(b, c));
+}
+
 // Text read twice, 150 ms apart, then held: what moved between the two looks is moving, requestAnimationFrame
-// loops included, which the browser does not list as animations.
-async function holdAndRead(page, mode, extra = {}) {
+// loops included, which the browser does not list as animations. What is finite is let finish first, so an
+// entrance that ends while vproof waits is read where it ends instead of counting as motion. With `running`, the
+// screen is photographed at both looks too (see RUNNING).
+async function holdAndRead(page, mode, extra = {}, running = false) {
+  await page.evaluate(() => window.__vproof.settle(2500)).catch(() => {});
   const first = await measure(page, "text");
+  const shots = [];
+  if (running) shots.push(await viewShot(page));
   await page.waitForTimeout(150);
-  const held = await freeze(page, 2500);
+  if (running) {
+    shots.push(await viewShot(page));
+    await page.waitForTimeout(70);
+    shots.push(await viewShot(page));
+  }
+  const held = await freeze(page, 0);
   const m = await measure(page, mode, extra);
+  if (running) RUNNING.set(page, { shots, same: shots.every((s) => s && s.equals(shots[0])), at: await scrollPos(page) });
   const moving = new Set();
   const lineKey = (x) => `${x.node}|${x.line}|${x.text}`;
   const firstByLine = new Map(first.inks.map((x) => [lineKey(x), x]));
@@ -300,7 +332,10 @@ async function holdAndRead(page, mode, extra = {}) {
 }
 
 // Text axe-core could not judge: the pixels behind the visible letters, the letters hidden, against the
-// computed text colour.
+// computed text colour at the opacity it is composited with. Before any pixel is read, the text must be there
+// to read: drawn on screen and not cut away by its box, not faded out, and still, its pixels the same at two
+// free looks. Text that is not drawn is no contrast question; text whose picture changes by itself is looked at,
+// not judged.
 async function readContrast(page, nodes) {
   const out = [];
   for (const node of nodes.slice(0, CONTRAST_LIMIT)) {
@@ -317,16 +352,16 @@ async function readContrast(page, nodes) {
           if (!el) return { unknown: "the element is gone" };
           if (i < path.length - 1) root = el.shadowRoot || el;
         }
+        const k = window.__vproof;
         // Off screen in either direction (below the fold, or past the edge of a row that scrolls sideways): it is
         // brought on screen the way a visitor would, scrolling the page and the row.
         const r0 = el.getBoundingClientRect();
         if (r0.top < 0 || r0.bottom > innerHeight || r0.left < 0 || r0.right > document.documentElement.clientWidth) {
-          window.__vproof.target = el;
+          k.target = el;
           return { away: true };
         }
         // Text that was moving when the frame was held is looked at, not judged: its background changes with it.
-        const k = window.__vproof;
-        if ((k.movingRefs || []).some((n) => el.contains(n)) || k.inMotion(el)) return { moving: true };
+        if ((k.movingRefs || []).some((n) => el.contains(n)) || k.inMotion(el)) return { moving: "it was moving when the frame was held" };
         const s = getComputedStyle(el);
         if (s.backgroundClip === "text" || s.webkitBackgroundClip === "text") return { unknown: "the text is painted with a background (background-clip: text)" };
         const sw = document.createElement("i");
@@ -350,31 +385,98 @@ async function readContrast(page, nodes) {
         range.selectNodeContents(el);
         const rects = [...range.getClientRects()].filter((r) => r.width >= 1 && r.height >= 1);
         // No box at all: nothing of this text is drawn, so there is no contrast for a visitor to struggle with.
-        if (!rects.length) return { covered: true };
-        const x0 = Math.max(0, Math.min(...rects.map((r) => r.left)));
-        const y0 = Math.max(0, Math.min(...rects.map((r) => r.top)));
-        const x1 = Math.min(document.documentElement.clientWidth, Math.max(...rects.map((r) => r.right)));
-        const y1 = Math.min(document.documentElement.clientHeight, Math.max(...rects.map((r) => r.bottom)));
-        if (x1 - x0 < 1 || y1 - y0 < 1) return { unknown: "the text is off screen" };
-        window.__vproof.target = el;
+        if (!rects.length) return { covered: "it has no box" };
+        // What a visitor can see of it: each line cut by every box that clips it and by the screen. Cut off by a box
+        // the visitor can scroll, it is scrolled to; cut off by one that hides what overflows it (a card whose pills
+        // slide in on hover), it is not drawn now, and there is nothing to read.
+        const cuts = rects.map((r) => k.seenOf(el, r));
+        const seen = cuts.map((c) => c.seen).filter(Boolean);
+        if (!seen.length) {
+          k.target = el;
+          return cuts.some((c) => c.scrolls) ? { away: true } : { covered: "the box it sits in hides it" };
+        }
+        // Opacity on the element or any ancestor fades its letters as drawn (axe-core counts it the same way).
+        const opacity = k.opacityOf(el);
+        if (opacity < 0.02) return { covered: "it is faded out" };
+        colour[3] *= opacity;
+        const x0 = Math.min(...seen.map((r) => r.left));
+        const y0 = Math.min(...seen.map((r) => r.top));
+        const x1 = Math.max(...seen.map((r) => r.right));
+        const y1 = Math.max(...seen.map((r) => r.bottom));
+        // What lies at the middle of the largest visible piece, asked of the text's own tree: anything that is not the
+        // text's element (or inside it, or around it) lies on top of it there.
+        const big = seen.reduce((b, r) => ((r.right - r.left) * (r.bottom - r.top) > (b.right - b.left) * (b.bottom - b.top) ? r : b), seen[0]);
+        const tree = el.getRootNode();
+        const name = (e) => `${e.tagName.toLowerCase()}${e.id ? `#${e.id}` : ""}`;
+        const hitAt = (fx, fy) => {
+          const h = (tree.elementFromPoint ? tree : document).elementFromPoint(big.left + (big.right - big.left) * fx, big.top + (big.bottom - big.top) * fy);
+          return h && h !== el && !el.contains(h) && !h.contains(el) ? h : null;
+        };
+        // The text's own element answers a point at its middle only where it is drawn: clipped by a clip-path or a
+        // mask, under something, it does not. Pointer-events off on the text answers no as well, and is not judged.
+        const middle = (tree.elementFromPoint ? tree : document).elementFromPoint((big.left + big.right) / 2, (big.top + big.bottom) / 2);
+        const self = !!middle && (middle === el || el.contains(middle));
+        const over = self ? null : middle ? name(middle) : "nothing";
+        // Something that paints, lying on the text: a dialog's backdrop, a frosted header. A visitor sees the text
+        // through it, neither the text's colour nor what is behind it, so neither is read; a transparent layer (a
+        // link stretched over a card) paints nothing and leaves the text as drawn.
+        const alphaOf = (c) => {
+          if (!c || c === "transparent") return 0;
+          let a = c.match(/\/\s*([\d.]+)(%?)\s*\)$/);
+          if (a) return a[2] ? +a[1] / 100 : +a[1];
+          a = c.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)$/);
+          return a ? +a[1] : 1;
+        };
+        // A frame, a canvas, a picture or a video paints what its own content draws, which this page cannot read: a
+        // cookie dialog in a frame (bbc.com's) dims the page from inside it, with the frame itself transparent.
+        const paints = (e) =>
+          /^(iframe|frame|embed|object|canvas|video|img|svg)$/i.test(e.tagName) ||
+          [null, "::before", "::after"].some((pseudo) => {
+            const p = getComputedStyle(e, pseudo);
+            if (pseudo && (p.content === "none" || p.content === "normal")) return false;
+            return alphaOf(p.backgroundColor) > 0.02 || p.backgroundImage !== "none" || (p.backdropFilter || "none") !== "none";
+          });
+        let veil = null;
+        for (const [fx, fy] of [[0.5, 0.5], [0.2, 0.5], [0.8, 0.5], [0.5, 0.25], [0.5, 0.75]]) {
+          for (let e = hitAt(fx, fy); e && !veil && !e.contains(el); e = k.parentOf(e)) if (e instanceof Element && paints(e)) veil = name(e);
+          if (veil) break;
+        }
+        k.target = el;
         const hex = "#" + colour.slice(0, 3).map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
-        return { colour, textColour: hex + (colour[3] < 1 ? ` at ${Math.round(colour[3] * 100)}%` : ""), needed: large ? 3 : 4.5, rect: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, box: { x: x0 + scrollX, y: y0 + scrollY, w: x1 - x0, h: y1 - y0 } };
+        return { colour, over, veil, source: k.sourceOf ? k.sourceOf(el) : null, textColour: hex + (colour[3] < 1 ? ` at ${Math.round(colour[3] * 100)}%` : ""), needed: large ? 3 : 4.5, rect: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, box: { x: x0 + scrollX, y: y0 + scrollY, w: x1 - x0, h: y1 - y0 } };
       }, node.target)
       .catch((e) => ({ unknown: String(e.message).split("\n")[0] }));
       if (info.away === undefined) break;
       await thaw(page);
       await page.evaluate(() => window.__vproof.target && window.__vproof.target.scrollIntoView({ block: "center", inline: "center" })).catch(() => {});
       await page.waitForTimeout(350);
-      await holdAndRead(page, "text");
+      await holdAndRead(page, "text", {}, true);
     }
     if (info.away !== undefined) info = { unknown: "the element could not be brought on screen" };
     const target = Array.isArray(node.target) ? node.target.flat(Infinity).join(" ") : String(node.target);
     if (info.moving || info.covered) {
-      out.push({ target, ...(info.moving ? { moving: true } : { covered: true }) });
+      out.push({ target, ...(info.moving ? { moving: info.moving } : { covered: info.covered }) });
       continue;
     }
     if (info.unknown) {
       out.push({ target, unknown: info.unknown });
+      continue;
+    }
+    if (info.veil) {
+      out.push({ target, covered: `${info.veil} paints over it` });
+      continue;
+    }
+    // Still: the text's region the same at the two free looks before the hold. A fade, a colour turning, a layer
+    // sliding under still letters all change it, and a number read from one instant of them would be a guess.
+    const at = await scrollPos(page);
+    const run = RUNNING.get(page);
+    const changed = run && run.at[0] === at[0] && run.at[1] === at[1] ? changedBetween(page, info.rect) : null;
+    if (changed === null) {
+      out.push({ target, unknown: "the place was not looked at twice before it was held" });
+      continue;
+    }
+    if (changed > 2) {
+      out.push({ target, moving: `its pixels changed by themselves (${changed} between two free looks)` });
       continue;
     }
     // Every other letter on the page is hidden in both looks, so the background is what the text is drawn on,
@@ -385,15 +487,21 @@ async function readContrast(page, nodes) {
     const hidden = await shotOf(page, info.rect);
     await showInk(page);
     const c = shown && hidden ? maskedContrast(info.colour, shown, hidden) : null;
-    if (c) out.push({ target, ratio: c.ratio, worst: c.worst, needed: info.needed, textColour: info.textColour, under: c.under, box: info.box });
+    if (c) out.push({ target, source: info.source || null, ratio: c.ratio, worst: c.worst, needed: info.needed, textColour: info.textColour, under: c.under, box: info.box });
     else if (!hidden) out.push({ target, unknown: "its box could not be photographed" });
     else {
-      // The letters changed no pixel. Drawn in the colour behind them, they are unreadable (1:1); over a different
-      // colour, something opaque lies on them and nobody sees them at this moment, which is no contrast question.
+      // The letters changed no pixel. Over a colour far from theirs, they would show if they were drawn: something
+      // opaque lies on them. Over a colour close to theirs, they may be drawn in it (unreadable) or not drawn at
+      // all; the shape of the page decides: only when the text's own element answers at its middle are they read
+      // for what they are, the text colour against the pixels behind it.
       const under = dominant(hidden, 0, 1);
       const gap = Math.max(...[0, 1, 2].map((i) => Math.abs(under.rgb[i] - info.colour[i])));
-      if (gap <= 12) out.push({ target, ratio: 1, worst: 1, needed: info.needed, textColour: info.textColour, under: under.colour, box: info.box });
-      else out.push({ target, covered: true });
+      if (gap > 12) out.push({ target, covered: "something opaque lies on it" });
+      else if (info.over) out.push({ target, covered: `the page shows ${info.over} at its middle` });
+      else {
+        const t = textContrast(info.colour, hidden);
+        out.push({ target, source: info.source || null, ratio: t.ratio, worst: t.worst, needed: info.needed, textColour: info.textColour, under: under.colour, box: info.box });
+      }
     }
   }
   return out;
@@ -409,13 +517,16 @@ async function runAxe(page, axePath) {
     // prints a CORS error into the console that the page never caused.
     const result = await window.axe.run(document, { runOnly: { type: "tag", values: tags }, resultTypes: ["violations", "incomplete"], preload: false });
     const flat = (n) => (Array.isArray(n.target) ? n.target.flat(Infinity).join(" ") : String(n.target));
-    const boxOf = (n) => {
+    const elOf = (n) => {
       try {
-        const el = typeof n.target[0] === "string" && n.target.length === 1 ? document.querySelector(n.target[0]) : null;
-        const r = el && el.getBoundingClientRect();
-        if (r && r.width) return { x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height };
+        return typeof n.target[0] === "string" && n.target.length === 1 ? document.querySelector(n.target[0]) : null;
       } catch {}
       return null;
+    };
+    const boxOf = (n) => {
+      const el = elOf(n);
+      const r = el && el.getBoundingClientRect();
+      return r && r.width ? { x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height } : null;
     };
     const map = (v, all) => ({
       id: v.id,
@@ -423,12 +534,16 @@ async function runAxe(page, axePath) {
       help: v.help,
       url: v.helpUrl,
       count: v.nodes.length,
-      nodes: (all ? v.nodes : v.nodes.slice(0, 6)).map((n) => ({
-        target: all ? n.target : flat(n).slice(0, 160),
-        summary: (n.failureSummary || "").replace(/\s+/g, " ").trim().slice(0, 300),
-        reason: (n.any && n.any[0] && n.any[0].data && n.any[0].data.messageKey) || null,
-        box: boxOf(n),
-      })),
+      nodes: (all ? v.nodes : v.nodes.slice(0, 6)).map((n) => {
+        const el = elOf(n);
+        return {
+          target: all ? n.target : flat(n).slice(0, 160),
+          source: el && window.__vproof && window.__vproof.sourceOf ? window.__vproof.sourceOf(el) : null,
+          summary: (n.failureSummary || "").replace(/\s+/g, " ").trim().slice(0, 300),
+          reason: (n.any && n.any[0] && n.any[0].data && n.any[0].data.messageKey) || null,
+          box: boxOf(n),
+        };
+      }),
     });
     return { violations: result.violations.map((v) => map(v, false)), incomplete: result.incomplete.map((v) => map(v, v.id === "color-contrast")) };
   }, WCAG);
@@ -509,10 +624,9 @@ async function readScreen(page, opt, axePath, state) {
   }
   f.overlaps = [...crossings.values()];
   f.overlapsUnchecked = f.overlaps.filter((c) => !c.checked).length;
-  if (places.length) {
-    await goTo(page, 0);
-    await holdAndRead(page, "text");
-  }
+  // axe-core and the contrast reading start at the top, held again, with the two free looks contrast needs.
+  await goTo(page, 0);
+  await holdAndRead(page, "text", {}, true);
   if (axePath) {
     try {
       const axe = await Promise.race([runAxe(page, axePath), new Promise((_, no) => setTimeout(() => no(new Error("axe-core did not finish in 90 s")), 90_000))]);
@@ -699,11 +813,18 @@ async function explore(page, url, controls, where, opt, ex) {
       } else {
         steps = [{ name: c.name, run: () => page.click(sel, { timeout: 3000, noWaitAfter: true }) }];
         if (c.kind === "toggle" || c.kind === "disclose") {
+          // Put back the way a visitor does. A menu or dialog the press opened is closed with Escape first: a modal
+          // one takes the pointer from everything outside it, its own button included, so a second click would
+          // wait out its timeout and the page would be reloaded for nothing. A toggle is pressed again.
+          const expanded = () => page.$eval(sel, (el) => el.getAttribute("aria-expanded")).catch(() => null);
           restore = async () => {
-            await page.click(sel, { timeout: 3000, noWaitAfter: true });
-            if (c.kind === "disclose" && (await page.$eval(sel, (el) => el.getAttribute("aria-expanded")).catch(() => null)) === "true") {
+            if (c.kind === "disclose" && (await expanded()) === "true") {
               await page.keyboard.press("Escape");
+              await settleStable(page);
+              if ((await expanded()) !== "true") return;
             }
+            await page.click(sel, { timeout: 3000, noWaitAfter: true }).catch(() => {});
+            if (c.kind === "disclose" && (await expanded()) === "true") await page.keyboard.press("Escape");
           };
         }
       }
@@ -724,6 +845,7 @@ async function explore(page, url, controls, where, opt, ex) {
           height: Math.max(40, Math.min(vp.height, Math.max(...row.map((x) => x.y + x.h)) + 24) - top),
         };
         const shotBefore = await page.screenshot({ clip }).catch(() => null);
+        await page.evaluate(() => window.__vproof && window.__vproof.snapBoxes && window.__vproof.snapBoxes()).catch(() => {});
         const t0 = await page.evaluate(() => performance.now()).catch(() => 0);
         try {
           await step.run();
@@ -760,7 +882,8 @@ async function explore(page, url, controls, where, opt, ex) {
         const rowMoves = row.filter((x) => x.key !== self.key).map(delta).filter(big);
         if (big(d) || rowMoves.length) {
           const worst = [d, ...rowMoves].filter(Boolean).reduce((w, m) => Math.max(w, Math.abs(m.dx), Math.abs(m.dy)), 0);
-          moves.push({ name: step.name, kind: c.kind, dx: d ? d.dx : null, dy: d ? d.dy : null, worst: r1(worst), self: big(d), clamp });
+          const cause = clamp ? null : await page.evaluate(() => (window.__vproof && window.__vproof.jumpCause ? window.__vproof.jumpCause() : null)).catch(() => null);
+          moves.push({ name: step.name, kind: c.kind, dx: d ? d.dx : null, dy: d ? d.dy : null, worst: r1(worst), self: big(d), clamp, cause: cause ? cause.what : null, source: (cause && cause.source) || self.source || null });
           if (!shots && shotBefore) {
             const shotAfter = await page.screenshot({ clip }).catch(() => null);
             if (shotAfter) {
@@ -770,6 +893,8 @@ async function explore(page, url, controls, where, opt, ex) {
               writeFileSync(join(opt.out, shots.after), shotAfter);
             }
           }
+        } else {
+          await page.evaluate(() => { if (window.__vproof) window.__vproof.boxSnap = null; }).catch(() => {});
         }
         elsewhere += before.filter((x) => !rowKeys.has(x.key)).map(delta).filter(big).length;
         measured++;
@@ -1067,12 +1192,14 @@ const toolFingerprint = () => ({
 
 const sigCounts = (defects) => Object.fromEntries(defects.map((d) => [d.sig, d.count || 1]).sort(([a], [b]) => a.localeCompare(b)));
 
-function writeReceipt(dir, run, verdict) {
-  const evidence = filesUnder(dir)
-    .filter((p) => !p.endsWith("receipt.json"))
-    .map((p) => ({ path: relative(dir, p).split("\\").join("/"), bytes: statSync(p).size, sha256: sha256(p) }))
-    .sort((x, y) => x.path.localeCompare(y.path));
-  const receipt = {
+// JSON with every object's keys in one order, so two copies of the same facts compare equal as text.
+const canon = (x) => JSON.stringify(x, (k, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v));
+const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null);
+
+// The receipt is run.json's summary plus the verdict and the evidence list; `vproof verify` builds it again from
+// the sealed run.json and compares every part but the tool's fingerprint, which describes the copy that sealed it.
+function receiptOf(run, verdict, evidence) {
+  return {
     schema: RECEIPT_SCHEMA,
     tool: toolFingerprint(),
     target: { url: run.url, sourceSha: run.sourceSha, served: run.states.map((s) => ({ viewport: s.viewport, scheme: s.scheme, ...s.served })) },
@@ -1085,13 +1212,23 @@ function writeReceipt(dir, run, verdict) {
     verdict,
     evidence,
   };
+}
+
+function writeReceipt(dir, run, verdict) {
+  const evidence = filesUnder(dir)
+    .filter((p) => !p.endsWith("receipt.json"))
+    .map((p) => ({ path: relative(dir, p).split("\\").join("/"), bytes: statSync(p).size, sha256: sha256(p) }))
+    .sort((x, y) => x.path.localeCompare(y.path));
+  const receipt = receiptOf(run, verdict, evidence);
   writeFileSync(join(dir, "receipt.json"), JSON.stringify(receipt, null, 2));
   return receipt;
 }
 
-// Two things are checked: that every file is the one sealed, and that the verdict is the one the court gives
-// for the facts in run.json. A court with other bytes than the one that sealed the run cannot recompute it,
-// and says so instead of passing.
+// Three things are checked: that every file is the one sealed; that every part of the receipt is what the sealed
+// run.json says (the page, the commit, the machine, the coverage: nothing typed in by hand); and that the
+// verdict is the one the court gives for run.json's facts, with the flags the run was given and the run and
+// ratchet it was held against, all sealed beside it. A court with other bytes than the one that sealed the run
+// cannot recompute it, and says so instead of passing.
 export function verify(dir) {
   const receipt = JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8"));
   const problems = [];
@@ -1107,25 +1244,43 @@ export function verify(dir) {
   }
   const now = toolFingerprint();
   const sealed = (receipt.tool && receipt.tool.sha256) || {};
-  const sameCourt = ["court.mjs", "pixels.mjs"].every((f) => sealed[f] && sealed[f] === now.sha256[f]);
+  const sameSchema = receipt.schema === RECEIPT_SCHEMA;
+  const sameCourt = sameSchema && ["court.mjs", "pixels.mjs"].every((f) => sealed[f] && sealed[f] === now.sha256[f]);
   const sameTool = JSON.stringify(now.sha256) === JSON.stringify(sealed);
+  const run = readJson(join(dir, "run.json"));
+  if (run && sameSchema) {
+    const again = receiptOf(run, receipt.verdict, receipt.evidence);
+    for (const k of Object.keys(again)) {
+      if (k !== "tool" && k !== "verdict" && k !== "evidence" && canon(again[k]) !== canon(receipt[k])) problems.push(`the receipt's ${k} is not what run.json says`);
+    }
+    for (const k of Object.keys(receipt)) if (!(k in again)) problems.push(`the receipt carries ${k}, which no run writes`);
+  }
   let recomputed = null;
-  if (sameCourt && existsSync(join(dir, "run.json"))) {
-    const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+  if (sameCourt && run) {
     const j = judge(run);
     const want = JSON.stringify(sigCounts(j.defects));
     if (JSON.stringify((receipt.defects && receipt.defects.sigs) || {}) !== want) problems.push("the receipt's defects are not the ones the court finds in run.json");
     if (JSON.stringify(sigCounts(run.defects)) !== want) problems.push("run.json's defects are not the ones the court finds in its facts");
+    const cfg = run.config || {};
+    const judged = { ...run, ...j };
+    const sealedJson = (rel, label) => {
+      if (!rel) return null;
+      if (typeof rel !== "string" || !listed.has(rel)) {
+        problems.push(`the run's ${label} (${rel}) is not among the sealed evidence files`);
+        return null;
+      }
+      return readJson(join(dir, rel));
+    };
+    const before = sealedJson(cfg.compare, "compare file");
+    const ratchetFile = sealedJson(cfg.ratchet, "ratchet file");
+    const v = verdictOf(judged, { fail: !!cfg.fail, strict: !!cfg.strict }, before && compareRuns(before, judged), ratchetFile && ratchetCheck([judged], ratchetFile));
     const claimed = receipt.verdict || {};
-    const v = verdictOf({ ...run, ...j }, { fail: !!claimed.fail, strict: !!claimed.strict });
-    for (const k of ["defects", "notReached", "unknown"]) {
-      if (claimed[k] !== v[k]) problems.push(`the receipt says ${k} ${claimed[k]}, the facts give ${v[k]}`);
+    for (const k of new Set([...Object.keys(v), ...Object.keys(claimed)])) {
+      if (canon(claimed[k]) !== canon(v[k])) problems.push(`the receipt says ${k} ${canon(claimed[k])}, the facts give ${canon(v[k])}`);
     }
-    const exit = claimed.ratchet === "does not hold" && v.exit === 0 ? 1 : v.exit;
-    if (claimed.exit !== exit) problems.push(`the receipt says exit ${claimed.exit}, the facts give ${exit}`);
-    recomputed = { ...v, exit };
+    recomputed = v;
   }
-  return { receipt, problems, sameTool, sameCourt, recomputed };
+  return { receipt, problems, sameTool, sameCourt, sameSchema, recomputed };
 }
 
 // ---- telling people ------------------------------------------------------------------------------------
@@ -1152,7 +1307,7 @@ function githubSummary(run, verdict, reportPath, ratchet) {
   const lines = [
     `### vproof ${VERSION}: ${run.url} (${run.browser}, ${run.locale})`,
     "",
-    `**${verdict.defects} defect(s)**${verdict.candidates ? `, ${verdict.candidates} candidate(s)` : ""}${verdict.unknown ? `, ${verdict.unknown} unknown` : ""}${verdict.notReached ? `, ${verdict.notReached} exercisable control(s) not reached` : ""}`,
+    `**${verdict.defects} defect(s)**${verdict.candidates ? `, ${verdict.candidates} candidate(s)` : ""}${verdict.unknown ? `, ${verdict.unknown} unknown` : ""}${verdict.notReached ? `, ${verdict.notReached} exercisable control(s) not reached` : ""}${verdict.failed ? `, ${verdict.failed} control(s) whose press ended in an error` : ""}`,
     "",
     "| screen | defects | found | exercisable | exercised | blocked | not exercised |",
     "| --- | --- | --- | --- | --- | --- | --- |",
@@ -1175,7 +1330,7 @@ const usage = () => {
   console.log("usage: vproof <url> [--out DIR] [--viewports phone,desktop] [--schemes light,dark] [--locale en-US] [--browser chromium|webkit|firefox]");
   console.log("                    [--storage-state FILE] [--no-act] [--no-narrow] [--max-acts 40] [--per-row 8] [--compare DIR] [--ratchet FILE]");
   console.log("                    [--source-sha SHA] [--fail] [--strict]");
-  console.log("       vproof compare <beforeDir> <afterDir> [--out DIR] [--fail]");
+  console.log("       vproof compare <beforeDir> <afterDir> [--out DIR] [--fail] [--strict]");
   console.log("       vproof verify <runDir>");
   console.log("       vproof ratchet <runDir> [<runDir> ...] (--check FILE | --write FILE)");
 };
@@ -1201,7 +1356,7 @@ async function main() {
     console.log(`receipt: ${receipt.target.url}${receipt.target.sourceSha ? ` @ ${receipt.target.sourceSha}` : ""}, ${receipt.time.finished}, ${receipt.environment.browser}`);
     console.log(`evidence: ${receipt.evidence.length} file(s); ${problems.length ? `${problems.length} problem(s)` : "all hashes match"}`);
     for (const p of problems) console.log(`  ${p}`);
-    console.log(`verdict: ${recomputed ? `recomputed from run.json: ${recomputed.defects} defect(s), ${recomputed.unknown} unknown, exit ${recomputed.exit}` : "not recomputed: this copy's court is not the one that sealed the run"}`);
+    console.log(`verdict: ${recomputed ? `recomputed from run.json: ${recomputed.defects} defect(s), ${recomputed.unknown} unknown, exit ${recomputed.exit}` : `not recomputed: this copy's ${receipt.schema === RECEIPT_SCHEMA ? "court" : `receipt format (${RECEIPT_SCHEMA}, the receipt's ${receipt.schema})`} is not the one that sealed the run`}`);
     console.log(`tool: vproof ${receipt.tool.version}${sameTool ? " (same bytes as this copy)" : " (different bytes from this copy)"}`);
     process.exitCode = problems.length ? 1 : sameCourt ? 0 : 3;
     return;
@@ -1222,6 +1377,7 @@ async function main() {
     for (const l of diff.lost) console.log(`  lost: ${l.viewport}/${l.scheme} ${quote(l.name || l.role)} was pressed, now ${l.now}: ${l.reason}`);
     console.log(`report: ${join(outDir, "report.html")}`);
     if (a.fail && (diff.remaining.length || diff.introduced.length || diff.lost.length)) process.exitCode = 1;
+    else if (a.strict && diff.unverified.length) process.exitCode = 3;
     return;
   }
   if (a._[0] === "ratchet") {
@@ -1263,24 +1419,30 @@ async function main() {
     storageState: typeof a["storage-state"] === "string" ? resolve(a["storage-state"]) : null,
   };
   if (opt.storageState && !existsSync(opt.storageState)) throw new Error(`no storage state at ${opt.storageState}`);
+  // Read before the run, so a wrong path costs nothing: the run compared against, and the ceilings.
+  if (a.compare && !existsSync(join(String(a.compare), "run.json"))) throw new Error(`--compare ${a.compare}: there is no run.json in it`);
+  const before = a.compare ? JSON.parse(readFileSync(join(String(a.compare), "run.json"), "utf8")) : null;
+  const ceilings = typeof a.ratchet === "string" ? JSON.parse(readFileSync(a.ratchet, "utf8")) : null;
   mkdirSync(opt.out, { recursive: true });
   const run = await capture(url, opt);
+  // Everything the verdict depends on is sealed with the run: the flags in run.json, the run it was compared with
+  // and the ceilings it was held to as files beside it, so vproof verify gives the same verdict or refuses.
+  run.config = { ...run.config, fail: !!a.fail, strict: !!a.strict, compare: before ? "before.json" : null, ratchet: ceilings ? "ratchet.json" : null };
+  if (before) writeFileSync(join(opt.out, "before.json"), JSON.stringify(before, null, 2));
+  if (ceilings) writeFileSync(join(opt.out, "ratchet.json"), JSON.stringify(ceilings, null, 2) + "\n");
   writeFileSync(join(opt.out, "run.json"), JSON.stringify(run, null, 2));
-  let before = null;
-  if (a.compare && existsSync(join(a.compare, "run.json"))) before = JSON.parse(readFileSync(join(a.compare, "run.json"), "utf8"));
   const diff = before ? compareRuns(before, run) : null;
-  const ratchet = typeof a.ratchet === "string" ? ratchetCheck([run], JSON.parse(readFileSync(a.ratchet, "utf8"))) : null;
+  const ratchet = ceilings ? ratchetCheck([run], ceilings) : null;
   const reportPath = join(opt.out, "report.html");
-  writeFileSync(reportPath, renderReport(run, { outDir: opt.out, runDir: opt.out, before, beforeDir: a.compare ? resolve(a.compare) : null, diff }));
-  const verdict = { ...verdictOf(run, { fail: !!a.fail, strict: !!a.strict }), fail: !!a.fail, strict: !!a.strict };
-  if (ratchet) verdict.ratchet = ratchet.pass ? "holds" : "does not hold";
-  if (ratchet && !ratchet.pass && verdict.exit === 0) verdict.exit = 1;
+  writeFileSync(reportPath, renderReport(run, { outDir: opt.out, runDir: opt.out, before, beforeDir: a.compare ? resolve(String(a.compare)) : null, diff }));
+  const verdict = verdictOf(run, { fail: !!a.fail, strict: !!a.strict }, diff, ratchet);
   writeReceipt(opt.out, run, verdict);
   githubSummary(run, verdict, reportPath, ratchet);
   console.log(`vproof ${VERSION} · ${run.browser} · ${run.host}`);
   console.log(`${url}: ${run.defects.length} defect(s), ${verdict.candidates} candidate(s), ${verdict.unknown} unknown, ${run.observations.length - verdict.candidates} other observation(s)`);
   console.log(summarize(run));
   if (verdict.notReached) console.log(`${verdict.notReached} exercisable control(s) were not reached (budget or per-row cap); raise --max-acts or --per-row`);
+  if (verdict.failed) console.log(`${verdict.failed} control(s) could not be pressed: the press ended in an error (the report says which)`);
   if (diff) {
     if (before.version !== run.version) console.log(`note: compared with vproof ${before.version}; defect signatures may differ between versions`);
     console.log(`against ${a.compare}: fixed ${diff.fixed.length}, still there ${diff.remaining.length}, new ${diff.introduced.length}, unverified ${diff.unverified.length}, controls lost ${diff.lost.length}`);

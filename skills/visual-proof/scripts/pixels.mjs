@@ -75,6 +75,16 @@ export function differing(a, b, tolerance = 24) {
   return n;
 }
 
+// A rectangle of a decoded image (image pixels), cut to the image.
+export function crop(img, x, y, w, h) {
+  const x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y));
+  const x1 = Math.min(img.w, Math.ceil(x + w)), y1 = Math.min(img.h, Math.ceil(y + h));
+  const cw = Math.max(0, x1 - x0), ch = Math.max(0, y1 - y0);
+  const data = Buffer.alloc(cw * ch * 4);
+  for (let row = 0; row < ch; row++) img.data.copy(data, row * cw * 4, ((y0 + row) * img.w + x0) * 4, ((y0 + row) * img.w + x1) * 4);
+  return { w: cw, h: ch, data };
+}
+
 const hex = (c) => "#" + c.slice(0, 3).map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
 
 // The colour most of a strip is painted with, and what share of it: one colour for a plain header, no single

@@ -86,9 +86,10 @@ function card(d, run, dir, outDir, status) {
   } else if (d.box && state) {
     evidence = `<div class="evidence">${crop(state, d.box, rel(outDir, `${dir}/${state.shot}`))}</div>`;
   }
-  const nodes = d.nodes && d.nodes.length ? `<ul class="nodes">${d.nodes.slice(0, 3).map((n) => `<li><code>${esc(n.target)}</code> ${esc(n.summary)}</li>`).join("")}</ul>` : "";
+  const nodes = d.nodes && d.nodes.length ? `<ul class="nodes">${d.nodes.slice(0, 3).map((n) => `<li><code>${esc(n.target)}</code>${n.source ? ` <span class="meta">(${esc(n.source)})</span>` : ""} ${esc(n.summary)}</li>`).join("")}</ul>` : "";
+  const sources = d.sources && d.sources.length ? `source ${d.sources.slice(0, 3).map((s) => `<code>${esc(s)}</code>`).join(", ")} · ` : "";
   const numbers = Object.entries(d.numbers || {}).map(([k, v]) => `${esc(k)} ${esc(v)}`).join(" · ");
-  return `<article class="card"><div class="head"><span class="tag ${status === "fixed" ? "fixed" : ""}">${esc(d.class)}</span><span class="meta">${esc(where(d))}${status ? ` · ${esc(status)}` : ""}</span></div><div class="what">${esc(d.what)}</div>${evidence}${nodes}<div class="how">${numbers ? `${numbers} · ` : ""}measured by ${esc(d.oracle)}${d.help ? ` · <a href="${esc(d.help)}">rule</a>` : ""}</div></article>`;
+  return `<article class="card"><div class="head"><span class="tag ${status === "fixed" ? "fixed" : ""}">${esc(d.class)}</span><span class="meta">${esc(where(d))}${status ? ` · ${esc(status)}` : ""}</span></div><div class="what">${esc(d.what)}</div>${evidence}${nodes}<div class="how">${sources}${numbers ? `${numbers} · ` : ""}measured by ${esc(d.oracle)}${d.help ? ` · <a href="${esc(d.help)}">rule</a>` : ""}</div></article>`;
 }
 
 function frame(state, run, dir, outDir) {

@@ -44,20 +44,20 @@ reduced, so a moving row holds still for the press.
 | class | what the visitor runs into | measured by |
 | --- | --- | --- |
 | `overlap` | two runs of text drawn over each other, both visible, at rest or once the page is scrolled under a pinned header | ink boxes (capitals to baseline) find the crossing; its pixels, read with each run's ink hidden in turn, say whether both show. Stacking contexts, transforms, opacity: the composited frame decides, not a rule about them |
-| `jump` | the row you are picking in moves after the click | layout positions of the row before and after each press, net of inner scrolling and transforms; also the scroll the browser forces when the page gets shorter. Rows that move by themselves are left alone |
+| `jump` | the row you are picking in moves after the click | layout positions of the row before and after each press, net of inner scrolling and transforms, naming the element whose box changed size and the flex or grid alignment that carried the shift; also the scroll the browser forces when the page gets shorter. Rows that move by themselves are left alone |
 | `theme-bar` | a phone paints its bar a colour the page is not | the active `theme-color` against the pixels of the page's top edge (a translucent header is read as it shows). On a desktop the same disagreement is an observation, `theme-meta`; on WebKit too, since Safari 26 on iPhone is reported to ignore `theme-color` |
 | `overflow` | the page scrolls sideways, or content is cut at the edge | scroll width against the layout viewport, culprits by box |
 | `broken-image` | a picture is missing | images that finished loading with no size |
 | `console` | the page throws, or its own policy refuses its script | page errors and `console.error` during the visit |
 | `http`, `network` | something the page needs did not arrive | responses ≥ 400 and failed connections, any origin, for what a visitor would lose: the page, styles, scripts, pictures, fonts, media; same-origin requests of any kind. A cancelled request is not a failure |
 | `axe:<rule>` | axe-core's automated WCAG 2.2 A/AA failures | axe-core, including `target-size` |
+| `contrast` | text too faint over what is behind it, where axe-core could not decide (a gradient, a picture, something partly in front) | the pixels behind the visible letters on a held frame, every other letter hidden, against the text colour at the opacity it is drawn with (WCAG 1.4.3). Only text that is there to read is read: on screen, not cut away by its box, not faded out, nothing painting over it (a dialog's backdrop, a frame), its pixels the same at three free looks |
 
 Two of these are invisible to the usual tools: Lighthouse leaves shifts within 500 ms of a click out of
 Cumulative Layout Shift by definition (`hadRecentInput`), and no audit compares `theme-color` with the page.
 
 **Candidates.** Newer checks report with the same number and oracle but do not fail a build until they have
-been shown to stay quiet on clean pages and on reference sites: `contrast` (text axe-core marks "needs review",
-read from the pixels behind the visible letters with every other letter hidden, WCAG 1.4.3), `clipped-text` (letters cut off by a box,
+been shown to stay quiet on clean pages and on reference sites: `clipped-text` (letters cut off by a box,
 with no ellipsis and nothing to scroll), `text-spacing` (WCAG 1.4.12), `reflow` and `reflow-overlap` (320 px,
 WCAG 1.4.10), `focus-invisible` (2.4.7), `focus-obscured` (2.4.11), `hover-jump`, `load-shift` (cumulative
 layout shift while loading), `slow-response` (input to next paint over 200 ms), `hit-blocked` (something lies
@@ -66,8 +66,9 @@ on a control, named), `hidden-at-rest` (text left at opacity zero after the page
 
 **Unknown.** What the run could not settle is listed apart and never counted as fine: crossings it could not
 read from pixels, contrast neither axe-core nor the pixels could decide, other rules axe-core marks for review,
-focus stops that changed by themselves. `--strict` exits 3 on unknown contrast and unread crossings, and on
-controls the limits left unpressed.
+focus stops that changed by themselves. Text that is not drawn or not still is noted as not judged, with why.
+`--strict` exits 3 on unknown contrast and unread crossings, on controls the limits left unpressed, and on
+presses that ended in an error (a control something lies on is named instead, as `hit-blocked`).
 
 ## Coverage: what was pressed, and what was not
 
@@ -86,7 +87,10 @@ is not. `--max-acts` (default 40 per screen) and `--per-row` (default 8) set the
 `--compare <dir>` (or `vproof compare <before> <after>`) sorts every defect: **fixed** (gone, and what it was
 about was checked again), **still there**, **new or grown** (a signature with more elements or places than
 before counts as new), **gone but not checked** (its row could not be pressed after the change: not fixed),
-and **controls lost** (pressed before, blocked or failing after). With `--fail` it exits 1 on anything but fixed.
+and **controls lost** (pressed before, blocked or failing after). `vproof compare --fail` exits 1 on anything still
+there, new or lost; on a run, `--compare` with `--fail` exits 1 on defects or controls lost. With `--strict`,
+either exits 3 on a defect gone but not checked. The run compared with is sealed into the new run as
+`before.json`.
 
 ## Ratchet: a gate for a page that already has debt
 
@@ -100,13 +104,15 @@ a ceiling is higher than what was found, naming the number to lower it to in the
 Each run writes `receipt.json`: the tool's bytes (sha256 of its files), browser, Playwright and axe-core
 versions, the options, the URL as asked and as served (status, etag), the source commit when you pass
 `--source-sha`, the times, the coverage, the defects, the unknowns, the verdict, and the sha256 of every
-evidence file. `vproof verify <runDir>` recomputes the hashes **and the verdict**: the defects are judged again
-from the facts in `run.json`, so a verdict edited by hand does not verify. Quote a run only when it verifies,
-and only for the commit it names. `--out` must be a new or empty folder.
+evidence file, the run compared with (`before.json`) and the ceilings held to (`ratchet.json`) among them.
+`vproof verify <runDir>` recomputes the hashes, builds every part of the receipt again from `run.json` (page,
+commit, machine, options, coverage) **and recomputes the verdict** with the flags, the comparison and the
+ceilings the run had, so nothing in it can be typed in by hand and still verify. Quote a run only when it
+verifies, and only for the commit it names. `--out` must be a new or empty folder.
 
-Exit codes: 0 nothing found, 1 defects (with `--fail`) or a ratchet that does not hold, 2 the tool could not
-run, 3 with `--strict`: controls left unpressed or questions left open. In GitHub Actions the result is also
-written to the job summary.
+Exit codes: 0 nothing found, 1 defects or controls lost (with `--fail`) or a ratchet that does not hold, 2 the
+tool could not run, 3 with `--strict`: controls left unpressed, questions left open, or a defect from before
+that could not be checked again. In GitHub Actions the result is also written to the job summary.
 
 ## Pages behind a login
 
