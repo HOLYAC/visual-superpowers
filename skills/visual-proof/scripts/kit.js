@@ -217,6 +217,11 @@
         document.adoptedStyleSheets = document.adoptedStyleSheets.filter((x) => x !== s);
       };
     },
+    // Two real frames, past the gate even while the page is held: a screenshot taken right after a style change
+    // shows the change in Chromium but not always in WebKit, which may hand back the frame before it.
+    nextFrame() {
+      return new Promise((done) => (realRaf ? realRaf(() => realRaf(() => done(true))) : setTimeout(() => done(true), 34)));
+    },
     deepActive() {
       let a = document.activeElement;
       while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;

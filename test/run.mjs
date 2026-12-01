@@ -498,13 +498,15 @@ document.querySelectorAll('.reveal').forEach((el) => io.observe(el));</script>`)
     // White on a light gradient: axe-core marks it "needs review" and 0.2.0 counted that as clean.
     html: bare(`<div style="background:linear-gradient(90deg,#f4f4f4,#e6e6e6);padding:40px"><p style="color:#fff;font:600 18px Arial;margin:0">Start your free trial</p></div>`),
     opts: DESKTOP,
-    expect: at("contrast", ["desktop/light"]),
+    expect: [],
+    observe: { contrast: ["desktop/light"] },
   },
   {
     name: "b11-text-on-gradient-clean",
     html: bare(`<div style="background:linear-gradient(90deg,#f4f4f4,#e6e6e6);padding:40px"><p style="color:#111;font:600 18px Arial;margin:0">Start your free trial</p></div>`),
     opts: DESKTOP,
     expect: [],
+    observe: { contrast: [] },
   },
   { name: "b13-shadow-root-jump", html: SHADOW_TABS(true), opts: DESKTOP, expect: at("jump", ["desktop/light"]), shadowControls: 3 },
   { name: "b13-shadow-root-jump-clean", html: SHADOW_TABS(false), opts: DESKTOP, expect: [], shadowControls: 3 },

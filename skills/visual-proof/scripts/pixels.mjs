@@ -108,6 +108,22 @@ export const contrastRatio = (a, b) => {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 };
 
+// How strongly a run of text shows in a region: of the pixels its ink changes, the 90th percentile contrast between
+// the pixel with the ink and without it. Letters as drawn reach their full contrast; a ghost of them behind
+// frosted or translucent glass changes pixels too, but faintly, and nobody reads it there.
+export function strokeContrast(withInk, without, tolerance = 24) {
+  if (withInk.w !== without.w || withInk.h !== without.h) return { changed: 0, contrast: 1 };
+  const ratios = [];
+  for (let i = 0; i < withInk.data.length; i += 4) {
+    const a = [withInk.data[i], withInk.data[i + 1], withInk.data[i + 2]];
+    const b = [without.data[i], without.data[i + 1], without.data[i + 2]];
+    if (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) > tolerance) ratios.push(contrastRatio(a, b));
+  }
+  if (!ratios.length) return { changed: 0, contrast: 1 };
+  ratios.sort((x, y) => x - y);
+  return { changed: ratios.length, contrast: Math.round(ratios[Math.min(ratios.length - 1, Math.floor(ratios.length * 0.9))] * 100) / 100 };
+}
+
 // Contrast where the letters actually show: the pixels that change when the ink is hidden are the visible glyphs;
 // the hidden frame gives what lies behind exactly those pixels. Letters under something opaque change nothing and
 // are not judged; anti-aliased edges are read from the background they sit on, never from the glyph itself.

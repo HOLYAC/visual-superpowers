@@ -34,8 +34,10 @@ As most visitors get the page: motion as the page plays it, the page's own Conte
 scrollbars drawn on a desktop (Windows and most Linux desktops draw them; a `100vw` block is then wider than
 the window), every request to every origin watched. It reads on a **held frame**: finite animations finish,
 then script-driven motion waits and CSS animations pause, so the screenshot, the boxes and the pixels describe
-one instant. Text that was moving when the frame was held is looked at, not judged. Controls are pressed in a
-second visit with motion reduced, so a moving row holds still for the press.
+one instant. It goes down the page screen by screen, and at each place it lets the page answer the scroll first
+(a header that takes its background, a block that fades in) before it holds the frame again. Text that was
+moving when the frame was held is looked at, not judged. Controls are pressed in a second visit with motion
+reduced, so a moving row holds still for the press.
 
 ## What counts as a defect, and nothing else does
 
@@ -48,14 +50,14 @@ second visit with motion reduced, so a moving row holds still for the press.
 | `broken-image` | a picture is missing | images that finished loading with no size |
 | `console` | the page throws, or its own policy refuses its script | page errors and `console.error` during the visit |
 | `http`, `network` | something the page needs did not arrive | responses ≥ 400 and failed connections, any origin, for what a visitor would lose: the page, styles, scripts, pictures, fonts, media; same-origin requests of any kind. A cancelled request is not a failure |
-| `contrast` | text too faint over a gradient, a picture, or something partly in front | for what axe-core marks "needs review": the pixels behind the visible letters, every other letter hidden, against the computed text colour (WCAG 1.4.3) |
 | `axe:<rule>` | axe-core's automated WCAG 2.2 A/AA failures | axe-core, including `target-size` |
 
 Two of these are invisible to the usual tools: Lighthouse leaves shifts within 500 ms of a click out of
 Cumulative Layout Shift by definition (`hadRecentInput`), and no audit compares `theme-color` with the page.
 
 **Candidates.** Newer checks report with the same number and oracle but do not fail a build until they have
-been shown to stay quiet on clean pages and on reference sites: `clipped-text` (letters cut off by a box,
+been shown to stay quiet on clean pages and on reference sites: `contrast` (text axe-core marks "needs review",
+read from the pixels behind the visible letters with every other letter hidden, WCAG 1.4.3), `clipped-text` (letters cut off by a box,
 with no ellipsis and nothing to scroll), `text-spacing` (WCAG 1.4.12), `reflow` and `reflow-overlap` (320 px,
 WCAG 1.4.10), `focus-invisible` (2.4.7), `focus-obscured` (2.4.11), `hover-jump`, `load-shift` (cumulative
 layout shift while loading), `slow-response` (input to next paint over 200 ms), `hit-blocked` (something lies

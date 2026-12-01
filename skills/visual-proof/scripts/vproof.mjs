@@ -12,11 +12,11 @@
 // A defect here is something a person runs into, stated with the number that proves it and the oracle that
 // measured it: text drawn over text, a control that jumps under the pointer after a click, a phone's bar
 // painted another colour than the page under it, a page wider than the phone, a broken image, an error in the
-// console, a failed request, text too faint over what is behind it, and whatever axe-core reports against WCAG
-// 2.2 A and AA. Nothing else is called a defect. What the interface is made of (type sizes, colours, radii,
-// spacing) is counted and shown, never scored. Newer checks (text cut off by its box, text spacing, 320 px
-// reflow, focus you cannot see, a jump on hover, a load shift, a slow response, a control something lies on)
-// are reported as candidates with the same number and oracle until they have been shown not to cry wolf.
+// console, a failed request, and whatever axe-core reports against WCAG 2.2 A and AA. Nothing else is called a
+// defect. What the interface is made of (type sizes, colours, radii, spacing) is counted and shown, never scored.
+// Newer checks (faint text axe-core could not judge, text cut off by its box, text spacing, 320 px reflow, focus
+// you cannot see, a jump on hover, a load shift, a slow response, a control something lies on) are reported as
+// candidates with the same number and oracle until they have been shown not to cry wolf on reference sites.
 //
 // It looks the way most visitors look: motion as the page plays it, its Content-Security-Policy enforced,
 // scrollbars drawn on a desktop, requests to every origin watched. What it reads is read on a held frame:
@@ -44,7 +44,7 @@ import { platform, release } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COURT_VERSION, compareRuns, judge, ratchetCheck, ratchetFrom, verdictOf } from "./court.mjs";
-import { decodePng, differing, dominant, maskedContrast } from "./pixels.mjs";
+import { decodePng, differing, dominant, maskedContrast, strokeContrast } from "./pixels.mjs";
 import { renderReport } from "./report.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -202,9 +202,10 @@ const load = async (page, url) => {
 const measure = (page, mode, extra = {}) => page.evaluate(`(${MEASURE})(${JSON.stringify({ mode, ...extra })})`);
 const freeze = (page, ms) => page.evaluate((ms) => window.__vproof.freeze(ms), ms);
 const thaw = (page) => page.evaluate(() => window.__vproof.thaw()).catch(() => {});
-const hideInk = (page, nodes) => page.evaluate((nodes) => window.__vproof.hide(nodes), nodes);
-const showInk = (page) => page.evaluate(() => window.__vproof.show());
-const scrollTo = (page, x, y) => page.evaluate(([x, y]) => window.scrollTo(x, y), [x, y]);
+// Every change of ink is followed by two real frames before anything is read from pixels (see kit.nextFrame).
+const hideInk = (page, nodes) => page.evaluate((nodes) => (window.__vproof.hide(nodes), window.__vproof.nextFrame()), nodes);
+const showInk = (page) => page.evaluate(() => (window.__vproof.show(), window.__vproof.nextFrame()));
+const scrollTo = (page, x, y) => page.evaluate(([x, y]) => (window.scrollTo(x, y), window.__vproof ? window.__vproof.nextFrame() : true), [x, y]);
 const scrollPos = (page) => page.evaluate(() => [scrollX, scrollY]);
 
 // A screenshot of a rectangle of the viewport (CSS px), decoded; null when nothing of it is on screen.
@@ -222,13 +223,14 @@ async function shotOf(page, rect) {
 // ---- the held frame ------------------------------------------------------------------------------------
 
 // Do both runs of a crossing show there? The crossing's pixels are read with both inks hidden, then with each
-// one shown alone: a run that changes nothing there is hidden by whatever lies over it.
-async function readCrossings(page, m, frame, movingNodes, scrollable) {
+// one shown alone: a run that changes nothing there is hidden by whatever lies over it. Only crossings wholly on
+// screen are read here; the screens below are reached by the sweep in readScreen.
+async function readCrossings(page, m, frame, movingNodes) {
   const out = [];
-  let unchecked = 0;
-  const [sx0, sy0] = await scrollPos(page);
   const vp = page.viewportSize();
-  for (const [n, p] of m.pairs.entries()) {
+  const [sx, sy] = await scrollPos(page);
+  let read = 0;
+  for (const p of m.pairs) {
     const A = m.inks[p.a];
     const B = m.inks[p.b];
     const item = {
@@ -236,30 +238,17 @@ async function readCrossings(page, m, frame, movingNodes, scrollable) {
       box: p.box,
       ix: p.ix,
       iy: p.iy,
-      frame,
+      frame: frame === "rest" && sy > 0 && (A.fixed || B.fixed) ? "scrolled" : frame,
+      at: Math.round(sy),
       pinned: !!(A.fixed || B.fixed),
       moving: !!(A.moving || B.moving || movingNodes.has(A.node) || movingNodes.has(B.node)),
       visible: null,
       checked: false,
     };
     out.push(item);
-    if (n >= PAIR_LIMIT) {
-      unchecked++;
-      continue;
-    }
-    let [sx, sy] = [sx0, sy0];
-    let rect = { x: p.region.x - sx, y: p.region.y - sy, w: Math.max(2, p.region.w), h: Math.max(2, p.region.h) };
-    const inView = rect.x >= 0 && rect.y >= 0 && rect.x + rect.w <= vp.width && rect.y + rect.h <= vp.height;
-    if (!inView) {
-      // Text pinned to the screen moves with the scroll; it is read where it was measured or not at all.
-      if (item.pinned || !scrollable) {
-        unchecked++;
-        continue;
-      }
-      await scrollTo(page, Math.max(0, p.region.x - vp.width / 2), Math.max(0, p.region.y - vp.height / 2));
-      [sx, sy] = await scrollPos(page);
-      rect = { x: p.region.x - sx, y: p.region.y - sy, w: rect.w, h: rect.h };
-    }
+    const rect = { x: p.region.x - sx, y: p.region.y - sy, w: Math.max(2, p.region.w), h: Math.max(2, p.region.h) };
+    if (rect.x < 0 || rect.y < 0 || rect.x + rect.w > vp.width || rect.y + rect.h > vp.height || read >= PAIR_LIMIT) continue;
+    read++;
     await hideInk(page, [A.node, B.node]);
     const none = await shotOf(page, rect);
     await hideInk(page, [B.node]);
@@ -267,15 +256,47 @@ async function readCrossings(page, m, frame, movingNodes, scrollable) {
     await hideInk(page, [A.node]);
     const onlyB = await shotOf(page, rect);
     await showInk(page);
-    if (!none || !onlyA || !onlyB) {
-      unchecked++;
-      continue;
-    }
-    item.visible = { a: differing(onlyA, none) >= 3, b: differing(onlyB, none) >= 3 };
+    if (!none || !onlyA || !onlyB) continue;
+    // Shown means legible there: at least a few pixels, and strokes at 2:1 or more against what lies under them,
+    // so a ghost of text behind frosted or translucent glass does not count as text drawn over text.
+    const sa = strokeContrast(onlyA, none);
+    const sb = strokeContrast(onlyB, none);
+    item.visible = { a: sa.changed >= 3 && sa.contrast >= 2, b: sb.changed >= 3 && sb.contrast >= 2 };
+    item.strokes = { a: sa.contrast, b: sb.contrast };
     item.checked = true;
   }
-  await scrollTo(page, sx0, sy0);
-  return { crossings: out, unchecked };
+  return out;
+}
+
+// A new place on the page is read the way a visitor sees it: the page is let go, scrolled, and given time to
+// answer (a header that takes its background on scroll, a block that fades in as it enters) before it is held.
+async function goTo(page, y) {
+  await thaw(page);
+  await page.evaluate((y) => window.scrollTo(0, y), y).catch(() => {});
+  await page.waitForTimeout(350);
+}
+
+// Text read twice, 150 ms apart, then held: what moved between the two looks is moving, requestAnimationFrame
+// loops included, which the browser does not list as animations.
+async function holdAndRead(page, mode, extra = {}) {
+  const first = await measure(page, "text");
+  await page.waitForTimeout(150);
+  const held = await freeze(page, 2500);
+  const m = await measure(page, mode, extra);
+  const moving = new Set();
+  const lineKey = (x) => `${x.node}|${x.line}|${x.text}`;
+  const firstByLine = new Map(first.inks.map((x) => [lineKey(x), x]));
+  for (const x of m.inks) {
+    const y = firstByLine.get(lineKey(x));
+    if (!y || Math.abs(y.x0 - x.x0) >= 1 || Math.abs(y.y0 - x.y0) >= 1) moving.add(x.node);
+  }
+  // Kept as the nodes themselves: later readings renumber kit.nodes.
+  await page.evaluate((idx) => {
+    const k = window.__vproof;
+    k.movingRefs = idx.map((i) => k.nodes[i]).filter(Boolean);
+  }, [...moving]);
+  await page.evaluate(() => window.__vproof.nextFrame()).catch(() => {});
+  return { m, moving, held };
 }
 
 // Text axe-core could not judge: the pixels behind the visible letters, the letters hidden, against the
@@ -283,7 +304,10 @@ async function readCrossings(page, m, frame, movingNodes, scrollable) {
 async function readContrast(page, nodes) {
   const out = [];
   for (const node of nodes.slice(0, CONTRAST_LIMIT)) {
-    const info = await page
+    let info = null;
+    // An element off screen is brought there the way a visitor scrolls to it, then read on a held frame.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      info = await page
       .evaluate((target) => {
         const path = Array.isArray(target) ? target : [target];
         let root = document;
@@ -293,7 +317,11 @@ async function readContrast(page, nodes) {
           if (!el) return { unknown: "the element is gone" };
           if (i < path.length - 1) root = el.shadowRoot || el;
         }
-        el.scrollIntoView({ block: "center", inline: "nearest" });
+        const r0 = el.getBoundingClientRect();
+        if (r0.top < 0 || r0.bottom > innerHeight) return { away: Math.max(0, r0.top + scrollY - innerHeight / 2 + r0.height / 2) };
+        // Text that was moving when the frame was held is looked at, not judged: its background changes with it.
+        const k = window.__vproof;
+        if ((k.movingRefs || []).some((n) => el.contains(n)) || k.inMotion(el)) return { moving: true };
         const s = getComputedStyle(el);
         if (s.backgroundClip === "text" || s.webkitBackgroundClip === "text") return { unknown: "the text is painted with a background (background-clip: text)" };
         const sw = document.createElement("i");
@@ -308,6 +336,8 @@ async function readContrast(page, nodes) {
         if (m) colour = [+m[1] * 255, +m[2] * 255, +m[3] * 255, m[4] === undefined ? 1 : +m[4]];
         else if ((m = got.match(/^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/))) colour = [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
         if (!colour) return { unknown: "the text colour could not be read" };
+        // A wide-gamut colour (oklch, display-p3) comes out of sRGB slightly; the screen clips it, and so does this.
+        colour = colour.map((v, i) => (i < 3 ? Math.min(255, Math.max(0, v)) : v));
         const size = parseFloat(s.fontSize);
         const bold = +s.fontWeight >= 700;
         const large = size >= 24 || (size >= 18.66 && bold);
@@ -325,23 +355,39 @@ async function readContrast(page, nodes) {
         return { colour, textColour: hex + (colour[3] < 1 ? ` at ${Math.round(colour[3] * 100)}%` : ""), needed: large ? 3 : 4.5, rect: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, box: { x: x0 + scrollX, y: y0 + scrollY, w: x1 - x0, h: y1 - y0 } };
       }, node.target)
       .catch((e) => ({ unknown: String(e.message).split("\n")[0] }));
+      if (info.away === undefined) break;
+      await goTo(page, info.away);
+      await holdAndRead(page, "text");
+    }
+    if (info.away !== undefined) info = { unknown: "the element could not be brought on screen" };
     const target = Array.isArray(node.target) ? node.target.flat(Infinity).join(" ") : String(node.target);
+    if (info.moving) {
+      out.push({ target, moving: true });
+      continue;
+    }
     if (info.unknown) {
       out.push({ target, unknown: info.unknown });
       continue;
     }
     // Every other letter on the page is hidden in both looks, so the background is what the text is drawn on,
     // never another run of text crossing it (that crossing is a defect of its own).
-    await page.evaluate(() => window.__vproof.hideAllBut(window.__vproof.target));
+    await page.evaluate(() => (window.__vproof.hideAllBut(window.__vproof.target), window.__vproof.nextFrame()));
     const shown = await shotOf(page, info.rect);
-    await page.evaluate(() => window.__vproof.hideAll());
+    await page.evaluate(() => (window.__vproof.hideAll(), window.__vproof.nextFrame()));
     const hidden = await shotOf(page, info.rect);
     await showInk(page);
     const c = shown && hidden ? maskedContrast(info.colour, shown, hidden) : null;
-    if (!c) out.push({ target, unknown: "its letters change no pixel: covered by something, or drawn in the colour behind them" });
-    else out.push({ target, ratio: c.ratio, worst: c.worst, needed: info.needed, textColour: info.textColour, under: c.under, box: info.box });
+    if (c) out.push({ target, ratio: c.ratio, worst: c.worst, needed: info.needed, textColour: info.textColour, under: c.under, box: info.box });
+    else if (!hidden) out.push({ target, unknown: "its box could not be photographed" });
+    else {
+      // The letters changed no pixel. Drawn in the colour behind them, they are unreadable (1:1); over a different
+      // colour, something opaque lies on them and nobody sees them at this moment, which is no contrast question.
+      const under = dominant(hidden, 0, 1);
+      const gap = Math.max(...[0, 1, 2].map((i) => Math.abs(under.rgb[i] - info.colour[i])));
+      if (gap <= 12) out.push({ target, ratio: 1, worst: 1, needed: info.needed, textColour: info.textColour, under: under.colour, box: info.box });
+      else out.push({ target, covered: true });
+    }
   }
-  await scrollTo(page, 0, 0);
   return out;
 }
 
@@ -402,20 +448,7 @@ async function readScreen(page, opt, axePath, state) {
   await page.evaluate(() => document.fonts && document.fonts.ready.then(() => true)).catch(() => {});
   await wakeUp(page);
   await settle(page, 300);
-  // What moves by script is found by looking twice: CSS animations are known to the browser, a
-  // requestAnimationFrame loop is not.
-  const first = await measure(page, "text");
-  await page.waitForTimeout(150);
-  const held = await freeze(page, 2500);
-  const m = await measure(page, "full");
-  // Line by line: a paragraph's lines are one text node, and each line is compared with itself.
-  const movingNodes = new Set();
-  const lineKey = (x) => `${x.node}|${x.line}|${x.text}`;
-  const firstByLine = new Map(first.inks.map((x) => [lineKey(x), x]));
-  for (const x of m.inks) {
-    const y = firstByLine.get(lineKey(x));
-    if (!y || Math.abs(y.x0 - x.x0) >= 1 || Math.abs(y.y0 - x.y0) >= 1) movingNodes.add(x.node);
-  }
+  const { m, moving: movingNodes, held } = await holdAndRead(page, "full");
   state.title = m.title;
   state.shadowRoots = m.shadowRoots;
   state.inventory = m.inventory;
@@ -436,31 +469,41 @@ async function readScreen(page, opt, axePath, state) {
   const strip = await shotOf(page, { x: 0, y: 0, w: m.vw, h: 2 });
   if (strip) state.theme.strip = dominant(strip);
 
-  const scrollable = height > m.vh + 1;
-  const rest = await readCrossings(page, m, "rest", movingNodes, scrollable);
-  f.overlaps = rest.crossings;
-  f.overlapsUnchecked = rest.unchecked;
-  // Scrolled to the moment the first line of text slides under a header pinned to the screen: if the header
-  // is transparent, that is where its words are written over the page's. Text below a pinned run passes under
-  // it at exactly one scroll, so the moment is computed, not hoped for.
-  if (scrollable) {
-    const maxScroll = height - m.vh;
-    let at = null;
-    for (const P of m.inks.filter((x) => x.fixed)) {
-      for (const L of m.inks) {
-        if (L.fixed || L.y0 <= P.y1 || Math.min(P.x1, L.x1) - Math.max(P.x0, L.x0) <= 1) continue;
-        const need = (L.y0 + L.y1) / 2 - (P.y0 + P.y1) / 2;
-        if (need > 0 && need <= maxScroll && (at === null || need < at)) at = need;
-      }
+  // Crossings of text, screen by screen: the first as held, then down the page in overlapping steps, each place
+  // settled before it is read. One more place is computed rather than stepped to: the scroll at which the first
+  // line of text slides under a run pinned to the screen (a transparent header writes its words over it there).
+  const crossings = new Map();
+  const keep = (list) => {
+    for (const c of list) {
+      const k = `${[...c.texts].sort().join("\u0000")}|${Math.round(c.box.x)}|${Math.round(c.box.y)}`;
+      const prev = crossings.get(k);
+      if (!prev || (!prev.checked && c.checked)) crossings.set(k, c);
     }
-    if (at !== null) {
-      await scrollTo(page, 0, Math.round(at));
-      const scrolled = await measure(page, "text", { pinnedOnly: true });
-      const s2 = await readCrossings(page, scrolled, "scrolled", movingNodes, false);
-      f.overlaps.push(...s2.crossings);
-      f.overlapsUnchecked += s2.unchecked;
-      await scrollTo(page, 0, 0);
+  };
+  keep(await readCrossings(page, m, "rest", movingNodes));
+  const maxScroll = Math.max(0, height - m.vh);
+  const stepBy = Math.max(1, Math.round(m.vh * 0.8));
+  const places = [];
+  for (let y = stepBy, k = 0; y - stepBy < maxScroll && k < 10; y += stepBy, k++) places.push(Math.min(y, maxScroll));
+  let moment = null;
+  for (const P of m.inks.filter((x) => x.fixed)) {
+    for (const L of m.inks) {
+      if (L.fixed || L.y0 <= P.y1 || Math.min(P.x1, L.x1) - Math.max(P.x0, L.x0) <= 1) continue;
+      const need = (L.y0 + L.y1) / 2 - (P.y0 + P.y1) / 2;
+      if (need > 0 && need <= maxScroll && (moment === null || need < moment)) moment = need;
     }
+  }
+  if (moment !== null) places.unshift(Math.round(moment));
+  for (const y of [...new Set(places)]) {
+    await goTo(page, y);
+    const { m: t, moving } = await holdAndRead(page, "text");
+    keep(await readCrossings(page, t, "rest", moving));
+  }
+  f.overlaps = [...crossings.values()];
+  f.overlapsUnchecked = f.overlaps.filter((c) => !c.checked).length;
+  if (places.length) {
+    await goTo(page, 0);
+    await holdAndRead(page, "text");
   }
   if (axePath) {
     try {
@@ -486,16 +529,17 @@ async function readTextSpacing(page, base) {
   const pairsBefore = new Set(base.pairs.map((p) => [base.inks[p.a].text, base.inks[p.b].text].sort().join("\u0000")));
   await page.evaluate((css) => {
     window.__vproof.undoSpacing = window.__vproof.adopt(css);
+    window.scrollTo(0, 0);
   }, TEXT_SPACING);
   await settle(page, 250);
   await freeze(page, 600);
   const m = await measure(page, "text");
   const fresh = { ...m, pairs: m.pairs.filter((p) => !pairsBefore.has([m.inks[p.a].text, m.inks[p.b].text].sort().join("\u0000"))) };
-  const crossings = await readCrossings(page, fresh, "spacing", new Set(), true);
+  const crossings = await readCrossings(page, fresh, "spacing", new Set());
   await thaw(page);
   await page.evaluate(() => window.__vproof.undoSpacing && window.__vproof.undoSpacing()).catch(() => {});
   await settle(page, 150);
-  return { clipped: m.clipped.filter((c) => !before.has(c.text) && !c.ellipsis), crossings: crossings.crossings.filter((c) => c.checked) };
+  return { clipped: m.clipped.filter((c) => !before.has(c.text) && !c.ellipsis), crossings: crossings.filter((c) => c.checked) };
 }
 
 // ---- pressing things -----------------------------------------------------------------------------------

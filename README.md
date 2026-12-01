@@ -29,16 +29,17 @@ Agents already have design skills ([frontend-design](https://github.com/anthropi
   stacking contexts, transforms, opacity and blend modes. vproof reads the crossing's pixels on a held frame,
   with each run's ink hidden in turn (a transparent CSS highlight: nothing in the page moves).
 - **"Needs review" counted as clean.** axe-core leaves text over gradients and pictures undecided; vproof reads
-  the pixels behind the visible letters and decides, or lists the element as unknown.
+  the pixels behind the visible letters and reports what fails as a candidate, or lists the element as unknown.
 - **A screenshot that lies.** Headless Chromium hides scrollbars, so a `100vw` block looks fine; on Linux it
   hints fonts about 3% wider than visitors see them. vproof draws scrollbars on a desktop, turns hinting off,
   enforces the page's own Content-Security-Policy, and records which machine measured what.
 
 And one rule the others bend: **nothing is scored.** Text over text, overflow, broken images, console errors,
-failed requests, faint text and axe-core's WCAG 2.2 A/AA findings are defects. Uneven gaps or a one-off 13.5 px
-are not; they are counted under "what the interface is made of" and left to a person. Newer checks (text cut
-off by its box, a reader's text spacing, 320 px reflow, invisible keyboard focus, a jump on hover, a load
-shift, a slow response, a control something lies on) report as candidates until they are shown not to cry wolf.
+failed requests and axe-core's WCAG 2.2 A/AA findings are defects. Uneven gaps or a one-off 13.5 px are not;
+they are counted under "what the interface is made of" and left to a person. Newer checks (faint text axe-core
+could not judge, text cut off by its box, a reader's text spacing, 320 px reflow, invisible keyboard focus, a
+jump on hover, a load shift, a slow response, a control something lies on) report as candidates until they are
+shown not to cry wolf on reference sites.
 
 ## What it found on a real site
 
@@ -133,7 +134,17 @@ gradient behind white text, a reader's text spacing, 320 px, keyboard focus, hov
 twins that 0.2.0 cried wolf on (a white menu card in a transparent fixed wrapper, a card lifted by a
 transform). The checks: compare must call a grown defect new and an unpressable row lost, verify must refuse a
 receipt or a run.json edited by hand, a used output folder must be refused, a flag may come before the URL,
-and the ratchet must hold per screen and refuse slack.
+and the ratchet must hold per screen and refuse slack. Eight mutants, each breaking one of these mechanisms
+(no pixel reading, no forced scroll, unread contrast taken as clean, growth ignored, verdict not recomputed,
+reduced motion while reading, the security policy bypassed, slack allowed), are each caught by their page.
+
+A check counts as a defect only after it also ran on reference sites. On 2026-12-01: linear.app, stripe.com,
+vercel.com, github.com, apple.com, gov.uk, wikipedia.org, mozilla.org, figma.com, notion.com, tailwindcss.com,
+react.dev and developer.mozilla.org (bbc.com did not finish in 25 minutes). The corpus caught this release's own
+false alarms before you could: text seen through a frosted header, the same words drawn twice for an effect, a
+guest's 403 on an analytics ping, a header read before it had answered the scroll. Each was fixed and the sites
+read again. It also caught one wrong number (faint text read while it was still entering the screen), so faint
+text stays a candidate.
 
 ## Not in it
 

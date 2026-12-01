@@ -346,6 +346,8 @@ async (options) => {
       const [b, ib] = sorted[j];
       if (a.node === b.node) continue;
       if (options && options.pinnedOnly && !a.fixed && !b.fixed) continue;
+      // The same words drawn twice in the same place (a shadow layer, a gradient copy) read as one.
+      if (a.text === b.text && Math.abs(a.x0 - b.x0) <= 2 && Math.abs(a.y0 - b.y0) <= 2) continue;
       const ix = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
       const iy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
       if (ix > 1 && iy > 1) {

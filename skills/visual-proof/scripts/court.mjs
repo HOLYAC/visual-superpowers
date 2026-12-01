@@ -12,7 +12,9 @@
 
 export const COURT_VERSION = 1;
 
-export const PROMOTED = new Set(["overlap", "theme-bar", "overflow", "broken-image", "console", "http", "network", "jump", "contrast"]);
+// contrast (pixels behind text axe-core left undecided) stays a candidate: on the reference corpus its verdicts held,
+// but on one page an element still entering the screen was read where it was not, and the number came out wrong.
+export const PROMOTED = new Set(["overlap", "theme-bar", "overflow", "broken-image", "console", "http", "network", "jump"]);
 const promoted = (cls) => PROMOTED.has(cls) || cls.startsWith("axe:");
 
 // Resource types whose failure a visitor sees whatever origin served them: the page, its styles, scripts,
@@ -143,7 +145,9 @@ function judgeState(s, run) {
     const k = `${n.status || n.error}|${n.url}`;
     if (seenNet.has(k)) continue;
     seenNet.add(k);
-    const visible = n.sameOrigin || RENDERED.has(n.type);
+    // What the page is drawn with counts from any origin; the page's own API counts when its server fails (5xx).
+    // A 4xx on a guest's auth probe or an analytics ping is the expected answer, not something seen.
+    const visible = RENDERED.has(n.type) || (n.sameOrigin && (n.status ? n.status >= 500 : !["ping", "beacon", "other"].includes(n.type)));
     const label = n.status ? `HTTP ${n.status}` : n.error;
     const subject = n.sameOrigin ? pathOf(n.url) : n.url.slice(0, 160);
     if (visible) {
@@ -195,8 +199,10 @@ function judgeState(s, run) {
       sig: `contrast|${s.viewport}|${s.scheme}`,
     });
   }
-  const undecided = (f.contrast || []).filter((c) => c.ratio === undefined);
+  const undecided = (f.contrast || []).filter((c) => c.ratio === undefined && !c.moving && !c.covered);
   if (undecided.length) unknowns.push({ ...where, kind: "contrast", count: undecided.length, what: `contrast of ${undecided.length} element(s) could be read neither by axe-core nor from pixels: ${[...new Set(undecided.map((c) => c.unknown))].join("; ")}` });
+  const aside = (f.contrast || []).filter((c) => c.moving || c.covered);
+  if (aside.length) note({ class: "contrast-not-judged", what: `contrast of ${aside.length} element(s) not judged: ${aside.filter((c) => c.moving).length} moving when the frame was held, ${aside.filter((c) => c.covered).length} under something opaque at that moment` });
 
   // Pressing.
   const ex = f.explore || {};
