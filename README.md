@@ -125,12 +125,13 @@ name and a description): copy `skills/visual-proof` into their skills folder.
 
 ## How we know it works
 
-`node test/run.mjs` serves 63 pages and runs 6 checks that are not pages. Each page has one planted defect and
+`node test/run.mjs` serves 65 pages and runs 6 checks that are not pages. Each page has one planted defect and
 a clean twin that must come back empty; one page is uneven by taste only; one page with eleven different
-controls has its coverage checked to the control. Forty of the pages are the holes version 0.2.0 was caught in
-(a crossing only with motion on, a page under its own Content-Security-Policy, a `100vw` block with a scrollbar,
-tabs in a shadow root, a translucent header under the phone's bar, a transparent header once scrolled, a
-gradient behind white text, a reader's text spacing, 320 px, keyboard focus, hover, a load shift) and the
+controls has its coverage checked to the control. Forty-two of the pages are the holes version 0.2.0 was caught
+in (a crossing only with motion on, a page under its own Content-Security-Policy, a `100vw` block with a
+scrollbar, tabs in a shadow root, a translucent header under the phone's bar, a transparent header once
+scrolled, a gradient behind white text, the same in a row that scrolls sideways past the edge, a reader's text
+spacing, 320 px, keyboard focus, hover, a load shift) and the
 twins that 0.2.0 cried wolf on (a white menu card in a transparent fixed wrapper, a card lifted by a
 transform). The checks: compare must call a grown defect new and an unpressable row lost, verify must refuse a
 receipt or a run.json edited by hand, a used output folder must be refused, a flag may come before the URL,
