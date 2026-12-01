@@ -508,6 +508,26 @@ document.querySelectorAll('.reveal').forEach((el) => io.observe(el));</script>`)
     expect: [],
     observe: { contrast: [] },
   },
+  {
+    name: "b12-row-past-the-edge",
+    // Chips over a gradient in a row that scrolls sideways on a phone: the last ones start past the right edge.
+    // Their contrast must be read after the row is scrolled to them, as a visitor swipes, not left unknown.
+    html: bare(`<style>.row{display:flex;gap:12px;overflow-x:auto;white-space:nowrap;padding:24px}.chip{flex:none;padding:10px 16px;border-radius:999px;background:linear-gradient(90deg,#f4f4f4,#e6e6e6);color:#fff;font:600 16px Arial}</style>
+<h1 style="padding:0 24px">Voices</h1><div class="row" role="region" aria-label="Voices" tabindex="0">${["Anna", "Boris", "Clara", "Dmitri", "Elena", "Fyodor", "Galina", "Igor"].map((n) => `<span class="chip">${n} reads the news</span>`).join("")}</div>`),
+    opts: PHONE,
+    expect: [],
+    observe: { contrast: ["phone/light"] },
+    strictUnknowns: 0,
+  },
+  {
+    name: "b12-row-past-the-edge-clean",
+    html: bare(`<style>.row{display:flex;gap:12px;overflow-x:auto;white-space:nowrap;padding:24px}.chip{flex:none;padding:10px 16px;border-radius:999px;background:linear-gradient(90deg,#f4f4f4,#e6e6e6);color:#111;font:600 16px Arial}</style>
+<h1 style="padding:0 24px">Voices</h1><div class="row" role="region" aria-label="Voices" tabindex="0">${["Anna", "Boris", "Clara", "Dmitri", "Elena", "Fyodor", "Galina", "Igor"].map((n) => `<span class="chip">${n} reads the news</span>`).join("")}</div>`),
+    opts: PHONE,
+    expect: [],
+    observe: { contrast: [] },
+    strictUnknowns: 0,
+  },
   { name: "b13-shadow-root-jump", html: SHADOW_TABS(true), opts: DESKTOP, expect: at("jump", ["desktop/light"]), shadowControls: 3 },
   { name: "b13-shadow-root-jump-clean", html: SHADOW_TABS(false), opts: DESKTOP, expect: [], shadowControls: 3 },
   {
@@ -588,6 +608,10 @@ async function runCase(c, origins) {
       for (const [r, n] of Object.entries(wantReasons)) if ((cov.reasons[r] || 0) !== n) problems.push(`${s.viewport}/${s.scheme} “${r}” ${cov.reasons[r] || 0}, expected ${n}`);
       for (const r of Object.keys(cov.reasons)) if (!(r in wantReasons)) problems.push(`${s.viewport}/${s.scheme} unexpected reason “${r}” ×${cov.reasons[r]}`);
     }
+  }
+  if (c.strictUnknowns !== undefined) {
+    const n = run.unknowns.filter((u) => u.kind === "contrast" || u.kind === "overlap").reduce((s, u) => s + u.count, 0);
+    if (n !== c.strictUnknowns) problems.push(`${n} unknown that --strict fails on (${run.unknowns.map((u) => `${u.kind}: ${u.what}`).join("; ").slice(0, 200)}), expected ${c.strictUnknowns}`);
   }
   if (c.shadowControls !== undefined) {
     for (const s of run.states.filter((x) => x.coverage)) if (s.coverage.shadow !== c.shadowControls) problems.push(`${s.viewport}/${s.scheme}: ${s.coverage.shadow} control(s) found in shadow roots, expected ${c.shadowControls}`);

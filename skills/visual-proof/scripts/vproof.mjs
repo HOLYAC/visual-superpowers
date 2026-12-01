@@ -48,7 +48,7 @@ import { decodePng, differing, dominant, maskedContrast, strokeContrast } from "
 import { renderReport } from "./report.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 const RECEIPT_SCHEMA = 2;
 const MEASURE = readFileSync(join(HERE, "measure.js"), "utf8");
 const KIT = readFileSync(join(HERE, "kit.js"), "utf8");
@@ -317,8 +317,13 @@ async function readContrast(page, nodes) {
           if (!el) return { unknown: "the element is gone" };
           if (i < path.length - 1) root = el.shadowRoot || el;
         }
+        // Off screen in either direction (below the fold, or past the edge of a row that scrolls sideways): it is
+        // brought on screen the way a visitor would, scrolling the page and the row.
         const r0 = el.getBoundingClientRect();
-        if (r0.top < 0 || r0.bottom > innerHeight) return { away: Math.max(0, r0.top + scrollY - innerHeight / 2 + r0.height / 2) };
+        if (r0.top < 0 || r0.bottom > innerHeight || r0.left < 0 || r0.right > document.documentElement.clientWidth) {
+          window.__vproof.target = el;
+          return { away: true };
+        }
         // Text that was moving when the frame was held is looked at, not judged: its background changes with it.
         const k = window.__vproof;
         if ((k.movingRefs || []).some((n) => el.contains(n)) || k.inMotion(el)) return { moving: true };
@@ -344,7 +349,8 @@ async function readContrast(page, nodes) {
         const range = document.createRange();
         range.selectNodeContents(el);
         const rects = [...range.getClientRects()].filter((r) => r.width >= 1 && r.height >= 1);
-        if (!rects.length) return { unknown: "no visible text box" };
+        // No box at all: nothing of this text is drawn, so there is no contrast for a visitor to struggle with.
+        if (!rects.length) return { covered: true };
         const x0 = Math.max(0, Math.min(...rects.map((r) => r.left)));
         const y0 = Math.max(0, Math.min(...rects.map((r) => r.top)));
         const x1 = Math.min(document.documentElement.clientWidth, Math.max(...rects.map((r) => r.right)));
@@ -356,13 +362,15 @@ async function readContrast(page, nodes) {
       }, node.target)
       .catch((e) => ({ unknown: String(e.message).split("\n")[0] }));
       if (info.away === undefined) break;
-      await goTo(page, info.away);
+      await thaw(page);
+      await page.evaluate(() => window.__vproof.target && window.__vproof.target.scrollIntoView({ block: "center", inline: "center" })).catch(() => {});
+      await page.waitForTimeout(350);
       await holdAndRead(page, "text");
     }
     if (info.away !== undefined) info = { unknown: "the element could not be brought on screen" };
     const target = Array.isArray(node.target) ? node.target.flat(Infinity).join(" ") : String(node.target);
-    if (info.moving) {
-      out.push({ target, moving: true });
+    if (info.moving || info.covered) {
+      out.push({ target, ...(info.moving ? { moving: true } : { covered: true }) });
       continue;
     }
     if (info.unknown) {

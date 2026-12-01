@@ -1,6 +1,6 @@
 {
   "name": "visual-superpowers",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Visual proof for coding agents: measure in a real browser what a visitor would run into, keep the evidence, compare before with after. Taste is counted, never scored.",
   "author": { "name": "HOLYAC", "url": "https://github.com/HOLYAC" },
   "homepage": "https://github.com/HOLYAC/visual-superpowers",
