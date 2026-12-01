@@ -1,21 +1,25 @@
 // measure.js: evaluated inside the page by vproof.mjs as `(source)(options)`.
 //
-// It reads the rendered page and returns what a defect claim rests on, in CSS pixels: where each run of text
-// puts its ink, which runs are drawn over each other with nothing opaque between them, where every control
-// sits, what colour the browser paints its own bar with and what it sits on, whether the page is wider than
-// the screen, which images failed, and what the interface is made of (fonts, sizes, colours, radii,
-// spacing), counted.
+// It reads the rendered page and returns facts, in CSS pixels, never verdicts: where each run of text puts its
+// ink and which runs cross, where every control sits and what it is, what the theme-color says, how wide the
+// page is and what makes it so, which images failed, which text a clipping box cuts, which text sits invisible
+// at rest, and what the interface is made of (fonts, sizes, colours, radii, spacing), counted. Whether a crossing
+// is visible is then decided by pixels and whether anything is a defect by court.mjs, both outside the page.
 //
-// It writes three things into the page and takes two of them back: a zero-size colour swatch and a style
-// that makes every element answer hit-testing are removed before it returns; a data-vproof index stays on
-// each control, because vproof.mjs clicks by it.
+// Open shadow roots are read like the rest of the page: controls and text inside web components count, and the
+// flat tree (slots included) decides what clips what. Closed shadow roots cannot be seen from the page.
+//
+// It writes into the page only a data-vproof index on each control (vproof.mjs clicks by it) and the list of
+// text nodes it read (window.__vproof.nodes), so ink can be hidden by index afterwards.
 async (options) => {
   const mode = (options && options.mode) || "full";
   const doc = document.documentElement;
+  const kit = window.__vproof || { nodes: [], inMotion: () => false };
   // The layout viewport, in the coordinates boxes and hit-testing use. innerWidth is the visual viewport: an
   // emulated phone zooms out to show a page wider than itself, and innerWidth grows with it.
   const vw = doc.clientWidth;
   const vh = doc.clientHeight;
+  const sx = scrollX, sy = scrollY;
   const r1 = (n) => Math.round(n * 10) / 10;
 
   // ---- colour ------------------------------------------------------------------------------------------
@@ -43,8 +47,26 @@ async (options) => {
   const hex = (c) =>
     c ? "#" + c.slice(0, 3).map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, "0")).join("") : null;
   const clear = (c) => !c || c[3] < 0.02;
-  const solid = (c) => !!c && c[3] > 0.9;
-  const apart = (a, b) => Math.max(...[0, 1, 2].map((i) => Math.abs(a[i] - b[i])));
+
+  // ---- the flat tree -----------------------------------------------------------------------------------
+  // A slotted node is drawn inside its slot, so that is its parent for clipping, opacity and grouping; the top
+  // of a shadow tree hangs from its host.
+  const parentOf = (n) => n.assignedSlot || n.parentElement || (n.parentNode && n.parentNode.host) || null;
+  const roots = [document];
+  const findRoots = (root) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot) {
+        roots.push(el.shadowRoot);
+        findRoots(el.shadowRoot);
+      }
+    }
+  };
+  findRoots(document);
+  const deepAll = (selector) => roots.flatMap((r) => [...r.querySelectorAll(selector)]);
+  const closestDeep = (el, selector) => {
+    for (let e = el; e; e = parentOf(e)) if (e.matches && e.matches(selector)) return e;
+    return null;
+  };
 
   // ---- style, visibility, clipping -------------------------------------------------------------------
   const styles = new Map();
@@ -53,43 +75,58 @@ async (options) => {
     if (!s) styles.set(el, (s = getComputedStyle(el)));
     return s;
   };
-  const faded = new Map();
-  // Opacity multiplies down the tree, so an ancestor at zero hides everything under it.
-  const fadedOut = (el) => {
-    if (!el || el === doc) return false;
-    if (faded.has(el)) return faded.get(el);
-    const out = +style(el).opacity < 0.02 || fadedOut(el.parentElement);
-    faded.set(el, out);
+  // Opacity multiplies down the flat tree, so an ancestor at zero hides everything under it.
+  const opacities = new Map();
+  const opacityOf = (el) => {
+    if (!el || el === doc) return 1;
+    if (opacities.has(el)) return opacities.get(el);
+    const out = +style(el).opacity * opacityOf(parentOf(el));
+    opacities.set(el, out);
     return out;
   };
+  const fadedOut = (el) => opacityOf(el) < 0.02;
   const shown = (el) => {
     const s = style(el);
     return s.display !== "none" && s.visibility === "visible" && !fadedOut(el);
   };
-  // The part of a rectangle (viewport px) that survives every clipping ancestor, or null. The usual
-  // visually-hidden patterns (a 1 px box with overflow hidden, clip: rect(0 0 0 0), clip-path: inset(50%))
-  // come out empty here, which is what a visitor sees of them.
-  const unclipped = (el, r) => {
+  // The part of a rectangle (viewport px) that survives every clipping ancestor, and the first ancestor that cut
+  // something off. The usual visually-hidden patterns (a 1 px box with overflow hidden, clip: rect(0 0 0 0),
+  // clip-path: inset(50%)) come out empty, which is what a visitor sees of them.
+  const clipOf = (el, r) => {
     let x0 = r.left, y0 = r.top, x1 = r.right, y1 = r.bottom;
-    for (let e = el; e && e !== doc; e = e.parentElement) {
+    let by = null;
+    for (let e = el; e && e !== doc; e = parentOf(e)) {
+      if (!(e instanceof Element)) continue;
       const s = style(e);
       const cx = s.overflowX !== "visible", cy = s.overflowY !== "visible";
       if (cx || cy) {
         const b = e.getBoundingClientRect();
+        const was = x0 + y0 * 7 + x1 * 13 + y1 * 17;
         if (cx) { x0 = Math.max(x0, b.left); x1 = Math.min(x1, b.right); }
         if (cy) { y0 = Math.max(y0, b.top); y1 = Math.min(y1, b.bottom); }
+        if (!by && was !== x0 + y0 * 7 + x1 * 13 + y1 * 17) by = e;
       }
-      if (/^inset\(\s*(50%|100%)|^circle\(\s*0/.test(s.clipPath)) return null;
-      if (/^rect\(0px,? 0px,? 0px,? 0px\)$/.test(s.clip) && s.position !== "static") return null;
+      if (/^inset\(\s*(50%|100%)|^circle\(\s*0/.test(s.clipPath)) return { seen: null, by: null, hidden: true };
+      if (/^rect\(0px,? 0px,? 0px,? 0px\)$/.test(s.clip) && s.position !== "static") return { seen: null, by: null, hidden: true };
       if (s.position === "fixed") break;
     }
-    return x1 - x0 >= 2 && y1 - y0 >= 2 ? { left: x0, top: y0, right: x1, bottom: y1 } : null;
+    const seen = x1 - x0 >= 2 && y1 - y0 >= 2 ? { left: x0, top: y0, right: x1, bottom: y1 } : null;
+    return { seen, by, hidden: false };
   };
   const describe = (el) => {
+    if (!el || !el.tagName) return "";
     const id = el.id ? `#${el.id}` : "";
     const cls = typeof el.className === "string" && el.className.trim() ? `.${el.className.trim().split(/\s+/)[0]}` : "";
     const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40);
     return `${el.tagName.toLowerCase()}${id}${cls}${text ? ` “${text}”` : ""}`;
+  };
+  const pinned = (el) => {
+    for (let e = el; e && e !== doc; e = parentOf(e)) {
+      if (!(e instanceof Element)) continue;
+      const p = style(e).position;
+      if (p === "fixed" || p === "sticky") return p;
+    }
+    return null;
   };
 
   // ---- controls ----------------------------------------------------------------------------------------
@@ -125,23 +162,39 @@ async (options) => {
     el.getAttribute("aria-expanded") ?? el.getAttribute("aria-checked") ?? el.getAttribute("aria-pressed") ??
     (el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio") ? String(el.checked) : el.tagName === "SELECT" ? el.value : null);
   const GROUP = '[role="tablist"],[role="radiogroup"],[role="group"],[role="toolbar"],[role="listbox"],[role="menubar"],[role="menu"]';
-  const nameOf = (el) =>
-    (
+  const nameOf = (el) => {
+    const root = el.getRootNode();
+    const byId = (id) => (root.getElementById ? root.getElementById(id) : document.getElementById(id));
+    return (
       el.getAttribute("aria-label") ||
-      (el.getAttribute("aria-labelledby") || "").split(/\s+/).map((id) => document.getElementById(id)?.textContent || "").join(" ") ||
+      (el.getAttribute("aria-labelledby") || "").split(/\s+/).map((id) => (id && byId(id)?.textContent) || "").join(" ") ||
       el.innerText ||
       el.getAttribute("title") ||
       el.getAttribute("value") ||
       el.querySelector("img[alt]")?.getAttribute("alt") ||
       ""
     ).replace(/\s+/g, " ").trim().slice(0, 60);
+  };
   const TAG_ROLE = { A: "link", BUTTON: "button", SELECT: "select", TEXTAREA: "textbox", SUMMARY: "summary" };
   const roleOf = (el) => el.getAttribute("role") || TAG_ROLE[el.tagName] || (el.tagName === "INPUT" ? `input:${el.type}` : el.tagName.toLowerCase());
+  // Does a press at the middle of the control reach it? The element on top there is asked of the control's own
+  // tree (a shadow root answers for what is inside it); when something else is on top, it is named.
+  const reachOf = (el, r) => {
+    const root = el.getRootNode();
+    const at = (x, y) => (root.elementFromPoint ? root.elementFromPoint(x, y) : document.elementFromPoint(x, y));
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (cx < 0 || cy < 0 || cx > vw - 1 || cy > vh - 1) return { reached: null, by: null };
+    const top = at(cx, cy);
+    if (!top || top === el || el.contains(top)) return { reached: true, by: null };
+    // A label that wraps a checkbox, or a control drawn inside its own label, passes the press on.
+    if (top.tagName === "LABEL" && (top.control === el || top.contains(el))) return { reached: true, by: null };
+    return { reached: false, by: describe(top) };
+  };
   const readControls = (tag) => {
     const groups = new Map();
     const seen = new Map();
     const out = [];
-    for (const el of document.querySelectorAll(CONTROL)) {
+    for (const el of deepAll(CONTROL)) {
       if (!shown(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) continue;
@@ -150,8 +203,8 @@ async (options) => {
       const base = `${role}|${name}`;
       const nth = (seen.get(base) || 0) + 1;
       seen.set(base, nth);
-      const declared = el.closest(GROUP);
-      const box = declared || el.parentElement;
+      const declared = closestDeep(el, GROUP);
+      const box = declared || parentOf(el);
       if (!groups.has(box)) groups.set(box, groups.size + 1);
       if (tag) el.setAttribute("data-vproof", String(out.length));
       const idx = el.getAttribute("data-vproof");
@@ -160,7 +213,8 @@ async (options) => {
       // Where the control sits in its scrollers' content: a carousel that scrolls to the picked item moves
       // the item on screen without moving anything in the layout, and that is not a jump.
       let ax = r.left, ay = r.top;
-      for (let e = el.parentElement; e && e !== document.body && e !== doc; e = e.parentElement) {
+      for (let e = parentOf(el); e && e !== document.body && e !== doc; e = parentOf(e)) {
+        if (!(e instanceof Element)) continue;
         ax += e.scrollLeft;
         ay += e.scrollTop;
       }
@@ -171,6 +225,7 @@ async (options) => {
         lx = 0; ly = 0;
         for (let e = el; e; e = e.offsetParent) { lx += e.offsetLeft; ly += e.offsetTop; }
       }
+      const reach = reachOf(el, r);
       out.push({
         idx: idx === null ? null : +idx,
         key: `${base}|${nth}`,
@@ -180,22 +235,30 @@ async (options) => {
         // A declared group (tablist, radiogroup, toolbar…) is the row you pick in even when it wraps; a plain
         // parent only counts the controls on the same line as this one.
         declared: !!declared,
+        shadow: el.getRootNode() !== document,
         kind,
         skip,
         state: stateOf(el),
+        opacity: r1(opacityOf(el) * 100) / 100,
         x: r1(r.left), y: r1(r.top), w: r1(r.width), h: r1(r.height),
         ax: r1(ax), ay: r1(ay), lx, ly,
+        reached: reach.reached,
+        blockedBy: reach.by,
       });
     }
     return out;
   };
+  const page = () => ({
+    scrollY: r1(scrollY),
+    scrollHeight: Math.max(doc.scrollHeight, document.body.scrollHeight),
+    vh,
+    vw,
+  });
 
   if (mode === "controls" || mode === "tag") {
     swatch.remove();
-    return { controls: readControls(mode === "tag") };
+    return { controls: readControls(mode === "tag"), page: page() };
   }
-
-  const sx = scrollX, sy = scrollY;
 
   // ---- text ink ------------------------------------------------------------------------------------------
   // A run of text is read from the top of its capitals to its baseline, one box per line. Range boxes are the
@@ -209,116 +272,109 @@ async (options) => {
     if (!f) {
       pen.font = font;
       const m = pen.measureText("H");
-      f = { asc: m.fontBoundingBoxAscent, desc: m.fontBoundingBoxDescent, cap: m.actualBoundingBoxAscent };
+      // Cap height for crossings (as 0.2 did); the real reach of ascenders and descenders for clipping, since a
+      // box that cuts the tails of g and y has cut letters even when the capitals are whole.
+      f = { asc: m.fontBoundingBoxAscent, desc: m.fontBoundingBoxDescent, cap: m.actualBoundingBoxAscent, up: pen.measureText("bdfhkl").actualBoundingBoxAscent, down: pen.measureText("gjpqy").actualBoundingBoxDescent };
       fonts.set(font, f);
     }
     return f;
   };
   const inks = [];
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  let nodeNo = 0;
-  for (let t = walker.nextNode(); t; t = walker.nextNode()) {
-    const text = t.textContent.replace(/\s+/g, " ").trim();
-    if (!text) continue;
-    const el = t.parentElement;
-    if (!el || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(el.tagName) || !shown(el)) continue;
-    const s = style(el);
-    const fill = srgb(s.webkitTextFillColor) || srgb(s.color);
-    if (clear(fill) && s.backgroundClip !== "text" && s.webkitBackgroundClip !== "text") continue;
-    const f = fontOf(s);
-    const range = document.createRange();
-    range.selectNodeContents(t);
-    nodeNo++;
-    for (const r of range.getClientRects()) {
-      if (r.width < 1 || r.height < 1) continue;
-      const base = r.top + r.height * (f.asc / (f.asc + f.desc || 1));
-      const seen = unclipped(el, { left: r.left, right: r.right, top: base - f.cap, bottom: base });
-      if (!seen) continue;
-      inks.push({ node: nodeNo, el, text: text.slice(0, 48), x0: seen.left + sx, y0: seen.top + sy, x1: seen.right + sx, y1: seen.bottom + sy });
+  const clipped = [];
+  const nodes = [];
+  kit.nodes = nodes;
+  for (const root of roots) {
+    const start = root === document ? document.body : root;
+    const walker = document.createTreeWalker(start, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      const text = t.textContent.replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      const el = t.assignedSlot || t.parentElement || (t.parentNode && t.parentNode.host);
+      if (!el || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(el.tagName) || el.closest("svg") || !shown(el)) continue;
+      const s = style(el);
+      const fill = srgb(s.webkitTextFillColor) || srgb(s.color);
+      if (clear(fill) && s.backgroundClip !== "text" && s.webkitBackgroundClip !== "text") continue;
+      const f = fontOf(s);
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      const node = nodes.length;
+      nodes.push(t);
+      const fixed = pinned(el);
+      const moving = kit.inMotion(el);
+      let lines = 0, visible = 0, cutPx = 0, cutBy = null;
+      for (const r of range.getClientRects()) {
+        if (r.width < 1 || r.height < 1) continue;
+        lines++;
+        const base = r.top + r.height * (f.asc / (f.asc + f.desc || 1));
+        const ink = { left: r.left, right: r.right, top: base - f.cap, bottom: base };
+        const { seen, hidden } = clipOf(el, ink);
+        if (hidden) continue;
+        const glyphs = { left: r.left, right: r.right, top: base - f.up, bottom: base + f.down };
+        const g = clipOf(el, glyphs);
+        if (g.by && g.by !== document.body && g.by !== doc) {
+          const bs = style(g.by);
+          const bb = g.by.getBoundingClientRect();
+          const scrolls = /auto|scroll/.test(bs.overflowX + bs.overflowY);
+          const tiny = bb.width <= 2 || bb.height <= 2;
+          const cut = g.seen
+            ? Math.max(glyphs.right - glyphs.left - (g.seen.right - g.seen.left), glyphs.bottom - glyphs.top - (g.seen.bottom - g.seen.top))
+            : Math.max(glyphs.right - glyphs.left, glyphs.bottom - glyphs.top);
+          if (!scrolls && !tiny && cut >= 2 && !el.closest('[aria-hidden="true"]')) {
+            cutPx = Math.max(cutPx, cut);
+            cutBy = cutBy || { by: describe(g.by), ellipsis: bs.textOverflow === "ellipsis" || s.textOverflow === "ellipsis" || bs.webkitLineClamp !== "none" };
+          }
+        }
+        if (!seen) continue;
+        visible++;
+        inks.push({ node, line: visible, text: text.slice(0, 48), fixed, moving, x0: seen.left + sx, y0: seen.top + sy, x1: seen.right + sx, y1: seen.bottom + sy });
+      }
+      // Text a box cuts off where the visitor can neither scroll to it nor see an ellipsis that says so. A run
+      // that is cut away whole is folded away (a collapsed panel), not cut: only a partly visible one counts.
+      if (cutBy && visible > 0) clipped.push({ node, text: text.slice(0, 60), lines, visible, cut: r1(cutPx), by: cutBy.by, ellipsis: cutBy.ellipsis, fixed, moving });
     }
   }
 
-  // ---- text over text ----------------------------------------------------------------------------------
-  // Two runs whose ink crosses are a defect when both stay visible. They do not when something positioned
-  // with an opaque background lies between them (a dropdown, a sticky header, a dialog): by the CSS painting
-  // order, positioned boxes paint after all in-flow text, so their background hides what is under it. An
-  // in-flow block's background paints before every run of text and hides nothing.
+  // ---- text over text: candidates ------------------------------------------------------------------
+  // Two runs whose ink crosses. Whether both stay visible is not decided here: stacking contexts, transforms,
+  // opacity and blend modes decide it, and only the composited frame knows the answer, so vproof.mjs reads the
+  // crossing's pixels with each run's ink hidden in turn.
   const pairs = [];
-  inks.sort((a, b) => a.y0 - b.y0);
-  for (let i = 0; i < inks.length; i++) {
-    const a = inks[i];
-    for (let j = i + 1; j < inks.length && inks[j].y0 < a.y1; j++) {
-      const b = inks[j];
+  const sorted = inks.map((x, i) => [x, i]).sort((p, q) => p[0].y0 - q[0].y0);
+  for (let i = 0; i < sorted.length && pairs.length < 400; i++) {
+    const [a, ia] = sorted[i];
+    for (let j = i + 1; j < sorted.length && sorted[j][0].y0 < a.y1; j++) {
+      const [b, ib] = sorted[j];
       if (a.node === b.node) continue;
+      if (options && options.pinnedOnly && !a.fixed && !b.fixed) continue;
       const ix = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
       const iy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
-      if (ix > 1 && iy > 1) pairs.push({ a, b, ix, iy });
+      if (ix > 1 && iy > 1) {
+        const x0 = Math.max(a.x0, b.x0), y0 = Math.max(a.y0, b.y0);
+        pairs.push({
+          a: ia, b: ib, ix: r1(ix), iy: r1(iy),
+          region: { x: r1(x0), y: r1(y0), w: r1(ix), h: r1(iy) },
+          box: { x: r1(Math.min(a.x0, b.x0)), y: r1(Math.min(a.y0, b.y0)), w: r1(Math.max(a.x1, b.x1) - Math.min(a.x0, b.x0)), h: r1(Math.max(a.y1, b.y1) - Math.min(a.y0, b.y0)) },
+        });
+      }
       if (pairs.length >= 400) break;
     }
   }
-  const hits = document.createElement("style");
-  hits.textContent = "*{pointer-events:auto!important}";
-  document.head.appendChild(hits);
-  const overlaps = [];
-  const seenPair = new Set();
-  for (const { a, b, ix, iy } of pairs) {
-    const k = [a.text, b.text].sort().join("\u0000");
-    if (seenPair.has(k)) continue;
-    seenPair.add(k);
-    const cx = (Math.max(a.x0, b.x0) + Math.min(a.x1, b.x1)) / 2;
-    const cy = (Math.max(a.y0, b.y0) + Math.min(a.y1, b.y1)) / 2;
-    if (cx - scrollX < 0 || cx - scrollX > vw - 1 || cy - scrollY < 0 || cy - scrollY > vh - 1) {
-      window.scrollTo(Math.max(0, cx - vw / 2), Math.max(0, cy - vh / 2));
-    }
-    const stack = document.elementsFromPoint(cx - scrollX, cy - scrollY);
-    const ia = stack.indexOf(a.el), ib = stack.indexOf(b.el);
-    let verdict = "unconfirmed";
-    let cover = null;
-    if (ia >= 0 && ib >= 0) {
-      const [lower, iLower] = ia < ib ? [b, ib] : [a, ia];
-      cover = stack.slice(0, iLower).find((e) => !e.contains(lower.el) && style(e).position !== "static" && solid(srgb(style(e).backgroundColor))) || null;
-      verdict = cover ? "covered" : "both-visible";
-    }
-    overlaps.push({
-      texts: [a.text, b.text],
-      verdict,
-      cover: cover ? describe(cover) : null,
-      ix: r1(ix), iy: r1(iy),
-      box: { x: r1(Math.min(a.x0, b.x0)), y: r1(Math.min(a.y0, b.y0)), w: r1(Math.max(a.x1, b.x1) - Math.min(a.x0, b.x0)), h: r1(Math.max(a.y1, b.y1) - Math.min(a.y0, b.y0)) },
-    });
+
+  if (mode === "text") {
+    swatch.remove();
+    return { inks, pairs, clipped, page: page() };
   }
-  window.scrollTo(sx, sy);
 
   // ---- the browser's own bar -----------------------------------------------------------------------------
-  // A phone paints its status and address bar with the active theme-color. What it sits on is the first
-  // opaque background under the top edge of the screen; a picture there is a colour nobody can name, so no
-  // claim is made about it.
+  // A phone paints its status and address bar with the active theme-color. What the page shows under the top
+  // edge is read from pixels by vproof.mjs; here only what the page declares.
   const metas = [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => ({
     content: m.getAttribute("content") || "",
     media: m.getAttribute("media") || "",
     active: !m.getAttribute("media") || matchMedia(m.getAttribute("media")).matches,
   }));
   const active = metas.find((m) => m.active && srgb(m.content));
-  let under = null;
-  let picture = false;
-  for (const e of document.elementsFromPoint(vw / 2, 1)) {
-    const s = style(e);
-    if (s.backgroundImage !== "none" || /^(IMG|VIDEO|CANVAS|PICTURE)$/.test(e.tagName)) { picture = true; break; }
-    const c = srgb(s.backgroundColor);
-    if (solid(c)) { under = c; break; }
-  }
-  if (!under && !picture) under = [doc, document.body].map((e) => srgb(style(e).backgroundColor)).find(solid) || [255, 255, 255, 1];
-  hits.remove();
-  const bar = active ? srgb(active.content) : null;
-  const theme = {
-    metas,
-    bar: hex(bar),
-    under: hex(under),
-    picture,
-    mismatch: !!bar && !!under && !picture && apart(bar, under) > 12,
-    gap: bar && under ? Math.round(apart(bar, under)) : null,
-    prefersDark: matchMedia("(prefers-color-scheme: dark)").matches,
-  };
+  const theme = { metas, bar: active ? hex(srgb(active.content)) : null, prefersDark: matchMedia("(prefers-color-scheme: dark)").matches };
 
   // ---- wider than the screen ---------------------------------------------------------------------------
   const scrollWidth = Math.max(doc.scrollWidth, document.body.scrollWidth);
@@ -336,18 +392,23 @@ async (options) => {
     }
     const deepest = wide.filter(({ el }) => !wide.some((o) => o.el !== el && el.contains(o.el)));
     const content = deepest.filter(({ el }) => (el.innerText || "").trim() || el.matches(CONTROL) || /^(IMG|VIDEO|CANVAS|SVG|PICTURE)$/i.test(el.tagName));
-    const clipped = style(doc).overflowX !== "visible" || style(document.body).overflowX !== "visible";
+    const cut = style(doc).overflowX !== "visible" || style(document.body).overflowX !== "visible";
     overflow = {
       scrollWidth: r1(scrollWidth),
       viewport: vw,
-      clipped,
+      clipped: cut,
       // With overflow-x hidden on the page nothing scrolls sideways; only cut-off content is a defect then,
       // not a decorative shape parked off-screen.
-      culprits: (clipped ? content : deepest).slice(0, 5).map(({ el, r }) => ({ what: describe(el), right: r1(r.right + sx), width: r1(r.width), box: { x: r1(r.left + sx), y: r1(r.top + sy), w: r1(r.width), h: r1(r.height) } })),
+      culprits: (cut ? content : deepest).slice(0, 5).map(({ el, r }) => ({ what: describe(el), right: r1(r.right + sx), width: r1(r.width), box: { x: r1(r.left + sx), y: r1(r.top + sy), w: r1(r.width), h: r1(r.height) } })),
     };
+  }
+  if (mode === "overflow") {
+    swatch.remove();
+    return { overflow, vw, scrollWidth: r1(scrollWidth) };
   }
 
   // ---- broken pictures ---------------------------------------------------------------------------------
+  // An SVG may have no natural size and still be fine; whether its request failed is read from the network.
   const broken = [...document.images]
     .filter((img) => img.complete && img.naturalWidth === 0 && img.naturalHeight === 0 && (img.currentSrc || img.src) && !/\.svg(\?|$)/i.test(img.currentSrc || img.src) && shown(img))
     .map((img) => {
@@ -355,6 +416,30 @@ async (options) => {
       return { src: (img.currentSrc || img.src).slice(0, 200), alt: img.getAttribute("alt") || "", box: { x: r1(r.left + sx), y: r1(r.top + sy), w: r1(r.width), h: r1(r.height) } };
     })
     .filter((b) => b.box.w >= 1 && b.box.h >= 1);
+
+  // ---- text left invisible at rest ---------------------------------------------------------------------
+  // After the page was scrolled through and its entrance animations had their time: a section of the normal
+  // flow whose text is still at opacity zero is a reveal that never happened. Overlays (menus, dialogs, slides
+  // laid over each other) are positioned out of the flow and are not looked at here.
+  const hidden = [];
+  for (const el of document.body.querySelectorAll("section,article,div,p,h1,h2,h3,h4,h5,h6,li,ul,ol,main,header,footer,aside,figure")) {
+    if (hidden.length >= 12) break;
+    const s = style(el);
+    if (+s.opacity >= 0.02 || s.display === "none" || s.visibility !== "visible") continue;
+    if (opacityOf(parentOf(el)) < 0.02) continue;
+    if (el.closest('[aria-hidden="true"],[inert],dialog:not([open]),[popover]')) continue;
+    let out = false;
+    for (let e = el; e && e !== doc; e = parentOf(e)) {
+      if (!(e instanceof Element)) continue;
+      const p = style(e).position;
+      if (p === "absolute" || p === "fixed") { out = true; break; }
+    }
+    if (out) continue;
+    const r = el.getBoundingClientRect();
+    const chars = (el.textContent || "").replace(/\s+/g, " ").trim().length;
+    if (r.width < 20 || r.height < 10 || chars < 40) continue;
+    hidden.push({ what: describe(el), chars, box: { x: r1(r.left + sx), y: r1(r.top + sy), w: r1(r.width), h: r1(r.height) } });
+  }
 
   // ---- what the interface is made of -------------------------------------------------------------------
   // Counted, not judged: whether a one-off 13.5 px should become 14 px is a design decision.
@@ -396,11 +481,15 @@ async (options) => {
     height: Math.max(doc.scrollHeight, document.body.scrollHeight),
     scrollWidth: r1(scrollWidth),
     runs: inks.length,
-    overlaps,
+    inks,
+    pairs,
+    clipped,
     theme,
     overflow,
     broken,
+    hidden,
     controls,
+    shadowRoots: roots.length - 1,
     inventory,
   };
 }
