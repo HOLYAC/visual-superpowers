@@ -1,6 +1,6 @@
 {
   "name": "visual-superpowers",
-  "description": "Visual proof for coding agents, a companion to obra/superpowers.",
+  "description": "Visual proof for coding agents: measure in a real browser what a visitor would run into, keep the evidence, compare before with after.",
   "owner": { "name": "HOLYAC", "url": "https://github.com/HOLYAC" },
   "plugins": [
     {

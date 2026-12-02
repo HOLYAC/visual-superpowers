@@ -7,5 +7,5 @@
   "repository": "https://github.com/HOLYAC/visual-superpowers",
   "license": "MIT",
   "icon": ".claude-plugin/icon.png",
-  "keywords": ["visual-qa", "ui", "accessibility", "playwright", "superpowers"]
+  "keywords": ["visual-qa", "ui", "accessibility", "playwright", "wcag", "regression"]
 }

@@ -8,9 +8,6 @@ would press, and reports only things a person runs into, each with the number th
 measured it, and a screenshot. It says what it could not check. Run it before and after a change and it tells
 you what got fixed, what is still there, what is new or grew, and what can no longer be checked.
 
-It is a companion to [obra/superpowers](https://github.com/obra/superpowers), not a fork: brainstorming,
-planning, TDD and review stay upstream's; this adds the visual half of `verification-before-completion`.
-
 ## Why another one
 
 Agents already have design skills ([frontend-design](https://github.com/anthropics/skills/tree/main/skills/frontend-design),
