@@ -38,7 +38,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { platform, release } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -48,7 +48,7 @@ import { crop, decodePng, differing, dominant, maskedContrast, strokeContrast, t
 import { renderReport } from "./report.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VERSION = "0.4.0";
+const VERSION = "0.4.1";
 const RECEIPT_SCHEMA = 3;
 const MEASURE = readFileSync(join(HERE, "measure.js"), "utf8");
 const KIT = readFileSync(join(HERE, "kit.js"), "utf8");
@@ -1455,7 +1455,10 @@ async function main() {
 
 export { compareRuns, judge, verdictOf };
 
-const invoked = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invoked =
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
 if (invoked) {
   main().catch((e) => {
     console.error(`vproof: ${e.message}`);

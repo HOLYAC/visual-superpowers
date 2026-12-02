@@ -32,8 +32,9 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareRuns, ratchetCheck, ratchetFrom, verdictOf } from "../skills/visual-proof/scripts/court.mjs";
@@ -970,6 +971,34 @@ for (const tab of document.querySelectorAll('[role="tab"]')) tab.addEventListene
         problems.push(`a compare path outside sealed evidence should be refused, got ${escaped.status}: ${escaped.stdout.slice(0, 300)}`);
       }
       return problems;
+    },
+  },
+  {
+    name: "symlink-invocation",
+    // Skills are installed as directory symlinks on Linux/macOS and junctions on Windows. Node resolves import.meta.url
+    // to the real target while process.argv[1] keeps the link path; invoking through the link must still run main()
+    // rather than silently exiting 0.
+    async run(o) {
+      o.table.set("/link-defect.html", { body: bare(`<div style="position:relative;padding:24px"><p style="font:700 28px Arial;margin:0">Overlapping title</p><p style="position:absolute;top:30px;left:30px;font:20px Arial;margin:0;color:#c00">Second line on top</p></div>`) });
+      const tmp = mkdtempSync(join(tmpdir(), "vproof-link-"));
+      const linkDir = join(tmp, "linked-scripts");
+      const outDir = fresh(join(OUT, "symlink-cli"));
+      try {
+        symlinkSync(dirname(VPROOF), linkDir, process.platform === "win32" ? "junction" : "dir");
+        const r = await new Promise((done) =>
+          execFile(
+            process.execPath,
+            [join(linkDir, "vproof.mjs"), `${o.self}/link-defect.html`, "--out", outDir, "--viewports", "desktop", "--schemes", "light", "--no-act", "--fail"],
+            { encoding: "utf8", timeout: 600_000 },
+            (e, stdout, stderr) => done({ status: e ? (typeof e.code === "number" ? e.code : null) : 0, stdout, stderr }),
+          ),
+        );
+        return r.status === 1 && existsSync(join(outDir, "receipt.json"))
+          ? []
+          : [`invoking vproof through a symlink/junction on a defective page with --fail should exit 1 and write receipt.json, got status=${r.status}, stdout=${r.stdout.slice(0, 200)}`];
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
     },
   },
 ];
